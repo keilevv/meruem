@@ -102,3 +102,114 @@ See `/meruem/meruem/Assets/` for all available resources:
 - `GIF/player/` & `GIF/enemies/` - Animated reference GIFs
 - `Sound/` - platformer_level04_loop.ogg + .mp3
 - `Phaser Demo/game.js` - reference implementation (701 lines) for gameplay logic
+
+---
+
+## Interactive Level Builder Concept (Browser-Native Unity-Style Editor)
+
+A browser-native 2.5D level & entity editor built directly on top of the existing **Three.js `Engine`**, allowing visual level authoring, sprite-sheet slicing, layer management, animation state machine wiring, and enemy AI scripting without leaving the browser.
+
+### 1. Editor Workspace Layout (4-Pane IDE)
+- **Top Toolbar**:
+  - `Play / Pause / Stop` toggle (hot-swaps the Three.js viewport between **Edit Mode** and live **Runtime Mode** using a cloned scene snapshot so edits are never lost on Stop)
+  - Tool selector: `Select/Move`, `Tile Brush`, `Eraser`, `Rect Fill`, `Entity Stamp`, `Collider Toggle`
+  - Grid snap (`16×16` default, toggleable), Zoom / Overview (`O`), Undo / Redo (`Ctrl+Z` / `Ctrl+Y`), and `Import / Export .meruem.json`
+- **Left Pane — Hierarchy & Layers**:
+  - **Scene Layers**: `Background` (parallax), `Middleground` (parallax + `walls`), `Terrain` (`tilesets`), `Props`, `Entities`, `FX/Lighting`
+  - Per-layer toggles: Visibility (eye), Lock, Parallax factor (`x`, `y`), `z`-depth, and opacity
+  - **Entity Outliner**: Tree of all placed entities (`PlayerSpawn`, `Crab`, `Jumper`, `Octopus`, `PowerUp`, `Gate`, `TriggerZone`) with search/filter and click-to-focus
+- **Center Pane — Live Three.js Scene Viewport**:
+  - Renders the actual Three.js layered scenes (`backgroundScene` → `middlegroundScene` → `foregroundScene`)
+  - Editor overlays (hidden in Play Mode): `16×16` pixel grid, tile collision outlines (solid vs. one-way), entity AABB gizmos, patrol/raycast path previews, and drag-handles for moving/resizing
+  - Pan (`Middle Mouse` / `Space+Drag`), Zoom (`Wheel`), and drag-and-drop placement directly from the Asset Browser
+- **Right Pane — Inspector**:
+  - Context-sensitive editor for whichever **Tile**, **Layer**, or **Game Entity** is selected:
+    - **Transform & Render**: `x`, `y`, `z`, `scaleX/Y`, `facing`, `shaderPreset` (e.g., glow, AO rim)
+    - **Physics & Hitbox**: `hw`, `hh`, `gravity`, `speed`, `isSolid`, `isOneWay`
+    - **Health & Combat**: `health`, `damage`, `lootDrop`, `hurtCooldown`
+    - **Animation State Machine (ASM)**: Visual state list + transitions (`idle`, `walk`, `jump`, `hurt`, `attack`) with FPS, loop flag, and condition triggers
+    - **Behavior / AI Script**: Parameterized behavior presets + optional custom script hook editor
+- **Bottom Pane — Asset & Sprite Sheet Browser**:
+  - **Sprite Sheet Slicer**: View `tilesets.png`, `walls.png`, `spritesheets/enemies/*.png`, `spritesheets/player/*.png`, and `sprites/Fx/*` with grid slicing (`16×16` tiles or `W×H` frames), live animation preview, and drag-to-scene/drag-to-ASM-state support
+  - **Tile Palette**: Click-and-paint tiles directly from `tilesets.png` / `walls.png` with visual badges for `Solid` and `One-Way` collision flags
+  - **Prefabs & Audio**: Reusable entity templates (`Crab`, `Jumper`, `Octopus`, `PowerUp`) and audio previewer (`Ambient/*.mp3`, `Player/*.mp3`)
+
+### 2. Unified Level & Entity Data Schema (`.meruem.json`)
+A single JSON format (extending Tiled's layer layout) drives both the Editor and the Three.js Runtime:
+```json
+{
+  "version": 1,
+  "meta": { "name": "Cavern Level 1", "tileSize": 16, "width": 66, "height": 23 },
+  "atmosphere": { "music": "Ambient/Blur.mp3", "vignette": 0.62, "ambientTint": "#08030f" },
+  "layers": [
+    { "id": "bg", "type": "parallax", "image": "layers/background.png", "parallaxX": 0.15, "z": -10 },
+    { "id": "mg", "type": "parallax", "image": "layers/middleground.png", "parallaxX": 0.5, "z": -5 },
+    { "id": "walls", "type": "tilemap", "tileset": "walls", "z": -1, "data": [] },
+    { "id": "terrain", "type": "tilemap", "tileset": "tilesets", "z": 0, "data": [], "solidGids": [], "oneWayGids": [] }
+  ],
+  "entities": [
+    {
+      "id": "crab_01",
+      "prefab": "Crab",
+      "x": 896,
+      "y": 96,
+      "props": { "health": 5, "speed": 55, "gravity": -500, "hw": 8, "hh": 12.5 },
+      "animator": {
+        "initial": "walk",
+        "states": {
+          "idle": { "sheet": "enemies/crab-idle.png", "frames": 4, "fps": 10, "loop": true },
+          "walk": { "sheet": "enemies/crab-walk.png", "frames": 4, "fps": 10, "loop": true }
+        },
+        "transitions": [
+          { "from": "idle", "to": "walk", "when": "abs(vx) > 0.1" },
+          { "from": "walk", "to": "idle", "when": "abs(vx) <= 0.1" }
+        ]
+      },
+      "behavior": {
+        "preset": "PatrolLedge",
+        "params": { "speed": 55, "turnAtWalls": true, "turnAtLedges": true },
+        "customScript": ""
+      }
+    }
+  ]
+}
+```
+
+### 3. Entity Behavior, Animation State Machine & AI Scripting
+- **Data-Driven Animation State Machine (ASM)**:
+  - Each entity exposes runtime parameters (`vx`, `vy`, `onFloor`, `isCharging`, `chargeRatio`, `hurtTimer`, `distanceToPlayer`, `health`).
+  - The Inspector lets you bind states (`FrameAnimator` for PNG sequences or `SheetAnimator` for sprite sheets) and define ordered transition rules evaluated each frame without writing boilerplate code.
+- **Two-Tier Enemy AI Scripting**:
+  1. **Built-in Behavior Presets (No-Code Inspector)**:
+     - `PatrolLedge` (Crab): horizontal patrol, wall bounce, optional ledge-probe turnaround
+     - `PeriodicHopper` (Jumper): timed jump toward/away from player with idle ground phase
+     - `SineHover` (Octopus): sinusoidal float with configurable amplitude, frequency, and player-facing
+     - `GuardAggro`: idle until `distanceToPlayer < range`, then chase or fire projectile
+  2. **Sandboxed Browser Script Hooks (Optional Custom Logic)**:
+     - Entities can attach an optional JS snippet (`onSpawn(ctx)`, `onUpdate(ctx, dt)`, `onHit(ctx, dmg)`) edited in an inline code panel (e.g., CodeMirror/Monaco).
+     - Scripts receive a safe, typed `EntityContext` (`ctx.pos`, `ctx.vel`, `ctx.onFloor`, `ctx.playerPos`, `ctx.move(vx, vy)`, `ctx.playAnim(name)`, `ctx.raycast(dx, dy)`, `ctx.spawnFx(id)`, `ctx.playSfx(name)`) and are validated before entering Play Mode.
+
+### 4. Browser-Native Architecture & Persistence
+- **Suggested Module Structure**:
+  ```text
+  src/
+  ├── engine/                 # Pure Three.js runtime (used by both game & editor Play Mode)
+  │   ├── Engine.ts
+  │   ├── AssetManager.ts
+  │   ├── Animator.ts
+  │   ├── Tilemap.ts
+  │   ├── Entities.ts
+  │   ├── LevelLoader.ts      # Hydrates .meruem.json into scenes, layers, ASM & behaviors
+  │   └── BehaviorRunner.ts   # Executes built-in presets + sandboxed entity scripts
+  └── editor/                 # Browser UI shell (lightweight TypeScript/DOM or Preact/React)
+      ├── EditorApp.ts        # Mounts 4-pane layout + Play/Edit mode state machine
+      ├── EditorStore.ts      # Immutable state + Undo/Redo command history
+      ├── ViewportOverlay.ts  # Three.js grid, AABB gizmos, brush preview, drag handles
+      ├── LayerPanel.ts       # Layer visibility, lock, parallax, z-order
+      ├── InspectorPanel.ts   # Transform, Physics, ASM states, Behavior/Script editor
+      └── AssetBrowser.ts     # Sprite sheet slicer, tile palette, prefab drag-and-drop
+  ```
+- **Local-First Storage & Workflow**:
+  - **Auto-save** drafts to `IndexedDB` (or `localStorage` for small maps) so browser refreshes never lose work.
+  - **File System Access API** (`showSaveFilePicker` / `showOpenFilePicker` with JSON download/upload fallback) to read/write `.meruem.json` directly into `public/Assets/maps/` during local development.
+  - **Zero-Backend Deployment**: Because the editor only reads static PNG/MP3/JSON assets from `public/Assets/` and exports `.meruem.json`, both the game and the level builder run 100% client-side in the browser and deploy cleanly as a static Vite build.

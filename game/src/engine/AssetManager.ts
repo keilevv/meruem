@@ -84,6 +84,8 @@ export async function loadAllAssets(): Promise<GameAssets> {
     tilesets,
     walls,
     gate01,
+    gate02,
+    gate03,
     plantBig,
     plantSmall,
     stalactite,
@@ -115,6 +117,8 @@ export async function loadAllAssets(): Promise<GameAssets> {
     loadTexture('/Assets/PNG/environment/layers/tilesets.png'),
     loadTexture('/Assets/PNG/environment/layers/walls.png'),
     loadTexture('/Assets/PNG/environment/props/gate-01.png'),
+    loadTexture('/Assets/PNG/environment/props/gate-02.png'),
+    loadTexture('/Assets/PNG/environment/props/gate-03.png'),
     loadTexture('/Assets/PNG/environment/props/plant-big.png'),
     loadTexture('/Assets/PNG/environment/props/plant-small.png'),
     loadTexture('/Assets/PNG/environment/props/stalactite.png'),
@@ -169,6 +173,8 @@ export async function loadAllAssets(): Promise<GameAssets> {
     env: { background, middleground, tilesets, walls },
     props: {
       'gate-01': propEntry(gate01),
+      'gate-02': propEntry(gate02),
+      'gate-03': propEntry(gate03),
       'plant-big': propEntry(plantBig),
       'plant-small': propEntry(plantSmall),
       stalactite: propEntry(stalactite),
@@ -204,3 +210,44 @@ export async function loadAllAssets(): Promise<GameAssets> {
     },
   }
 }
+
+export const AMBIENT_TRACKS = [
+  'Blur.mp3',
+  'Distant.mp3',
+  'Drift.mp3',
+  'Echo.mp3',
+  'Faded.mp3',
+  'Glow.mp3',
+  'Hollow.mp3',
+  'Lost.mp3',
+  'Still.mp3',
+  'Veil.mp3',
+] as const
+
+export interface SpriteSheetCatalogEntry {
+  key: string
+  label: string
+  url: string
+  frames: number
+  category: 'enemies' | 'player' | 'fx'
+}
+
+export const SPRITE_SHEET_CATALOG: SpriteSheetCatalogEntry[] = [
+  { key: 'crabIdle', label: 'Crab Idle', url: '/Assets/PNG/spritesheets/enemies/crab-idle.png', frames: 4, category: 'enemies' },
+  { key: 'crabWalk', label: 'Crab Walk', url: '/Assets/PNG/spritesheets/enemies/crab-walk.png', frames: 4, category: 'enemies' },
+  { key: 'jumperIdle', label: 'Jumper Idle', url: '/Assets/PNG/spritesheets/enemies/jumper-idle.png', frames: 4, category: 'enemies' },
+  { key: 'jumperJump', label: 'Jumper Jump', url: '/Assets/PNG/spritesheets/enemies/jumper-jump.png', frames: 1, category: 'enemies' },
+  { key: 'octopus', label: 'Octopus Fly', url: '/Assets/PNG/spritesheets/enemies/octopus.png', frames: 4, category: 'enemies' },
+  { key: 'powerUp', label: 'Power-Up Item', url: '/Assets/PNG/spritesheets/Fx/power-up.png', frames: 7, category: 'fx' },
+  { key: 'shot', label: 'Shot FX', url: '/Assets/PNG/spritesheets/Fx/shot.png', frames: 2, category: 'fx' },
+  { key: 'impact', label: 'Impact FX', url: '/Assets/PNG/spritesheets/Fx/impact.png', frames: 5, category: 'fx' },
+  { key: 'enemyDeath', label: 'Enemy Death FX', url: '/Assets/PNG/spritesheets/Fx/enemy-death.png', frames: 5, category: 'fx' },
+  { key: 'playerIdle', label: 'Player Idle', url: '/Assets/PNG/spritesheets/player/player-idle.png', frames: 4, category: 'player' },
+  { key: 'playerRun', label: 'Player Run', url: '/Assets/PNG/spritesheets/player/player-run.png', frames: 10, category: 'player' },
+  { key: 'playerRunShoot', label: 'Player Run+Shoot', url: '/Assets/PNG/spritesheets/player/player-run-shoot.png', frames: 10, category: 'player' },
+  { key: 'playerJump', label: 'Player Jump', url: '/Assets/PNG/spritesheets/player/player-jump.png', frames: 6, category: 'player' },
+  { key: 'playerStand', label: 'Player Stand/Charge', url: '/Assets/PNG/spritesheets/player/player-stand.png', frames: 3, category: 'player' },
+  { key: 'playerDuck', label: 'Player Duck', url: '/Assets/PNG/spritesheets/player/player-duck.png', frames: 1, category: 'player' },
+  { key: 'playerHurt', label: 'Player Hurt', url: '/Assets/PNG/spritesheets/player/player-hurt.png', frames: 2, category: 'player' },
+  { key: 'playerCling', label: 'Player Cling', url: '/Assets/PNG/spritesheets/player/player-cling.png', frames: 1, category: 'player' },
+]

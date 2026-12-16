@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import type { GameAssets } from './AssetManager'
+import type { LevelDocument } from './LevelSchema'
 
 export interface TiledLayer {
   name: string
@@ -96,40 +97,114 @@ export class TilemapWorld {
   public readonly tileSize: number
   public readonly worldWidth: number
   public readonly worldHeight: number
-  public readonly wallsMesh: THREE.InstancedMesh | null = null
-  public readonly foregroundMesh: THREE.InstancedMesh | null = null
+  public wallsMesh: THREE.InstancedMesh | null = null
+  public foregroundMesh: THREE.InstancedMesh | null = null
 
-  private readonly fgData: number[]
-  private readonly colliderGrid: (THREE.Mesh | null)[]
+  private readonly assets: GameAssets
+  private fgData: number[]
+  private wallsData: number[]
+  private solidSet: Set<number>
+  private oneWaySet: Set<number>
+  private colliderGrid: (THREE.Mesh | null)[] = []
   private readonly raycaster = new THREE.Raycaster()
+  private readonly boxGeo: THREE.PlaneGeometry
+  private readonly hiddenMat: THREE.MeshBasicMaterial
 
   private constructor(
-    mapData: TiledMapJson,
+    width: number,
+    height: number,
+    tileSize: number,
+    wallsData: number[],
+    fgData: number[],
+    solidGids: Iterable<number>,
+    oneWayGids: Iterable<number>,
     assets: GameAssets,
-    wallsMesh: THREE.InstancedMesh | null,
-    foregroundMesh: THREE.InstancedMesh | null
+    wallsZ = -1,
+    terrainZ = 0
   ) {
-    this.width = mapData.width
-    this.height = mapData.height
-    this.tileSize = mapData.tilewidth
+    this.width = width
+    this.height = height
+    this.tileSize = tileSize
     this.worldWidth = this.width * this.tileSize
     this.worldHeight = WORLD_VISIBLE_HEIGHT
-    this.wallsMesh = wallsMesh
-    this.foregroundMesh = foregroundMesh
+    this.assets = assets
+    this.wallsData = wallsData
+    this.fgData = fgData
+    this.solidSet = new Set(solidGids)
+    this.oneWaySet = new Set(oneWayGids)
+    this.boxGeo = new THREE.PlaneGeometry(this.tileSize, this.tileSize)
+    this.hiddenMat = new THREE.MeshBasicMaterial({ visible: false, side: THREE.DoubleSide })
 
-    const fgLayer = mapData.layers.find((l) => l.name === 'Tile Layer 1') ?? mapData.layers[0]
-    this.fgData = fgLayer.data
+    this.rebuildWallsMesh(wallsZ)
+    this.rebuildTerrainMesh(terrainZ)
+    this.rebuildColliders()
+  }
 
-    // Build lightweight invisible top-surface/tile colliders for Raycaster ground checks
+  public rebuildWallsMesh(zPos = -1): THREE.InstancedMesh {
+    if (this.wallsMesh) {
+      this.wallsMesh.geometry.dispose()
+      ;(this.wallsMesh.material as THREE.Material).dispose()
+    }
+    this.wallsMesh = TilemapWorld.buildLayerMesh(
+      {
+        name: 'walls',
+        data: this.wallsData,
+        width: this.width,
+        height: this.height,
+        visible: true,
+      },
+      {
+        name: 'walls',
+        firstgid: 289,
+        columns: 10,
+        tilecount: 80,
+        tilewidth: this.tileSize,
+        tileheight: this.tileSize,
+        imagewidth: 160,
+        imageheight: 128,
+      },
+      this.assets.env.walls,
+      zPos
+    )
+    return this.wallsMesh
+  }
+
+  public rebuildTerrainMesh(zPos = 0): THREE.InstancedMesh {
+    if (this.foregroundMesh) {
+      this.foregroundMesh.geometry.dispose()
+      ;(this.foregroundMesh.material as THREE.Material).dispose()
+    }
+    this.foregroundMesh = TilemapWorld.buildLayerMesh(
+      {
+        name: 'terrain',
+        data: this.fgData,
+        width: this.width,
+        height: this.height,
+        visible: true,
+      },
+      {
+        name: 'tileset',
+        firstgid: 1,
+        columns: 24,
+        tilecount: 288,
+        tilewidth: this.tileSize,
+        tileheight: this.tileSize,
+        imagewidth: 384,
+        imageheight: 192,
+      },
+      this.assets.env.tilesets,
+      zPos
+    )
+    return this.foregroundMesh
+  }
+
+  public rebuildColliders(): void {
     this.colliderGrid = new Array(this.fgData.length).fill(null)
-    const boxGeo = new THREE.PlaneGeometry(this.tileSize, this.tileSize)
-    const hiddenMat = new THREE.MeshBasicMaterial({ visible: false, side: THREE.DoubleSide })
-
     for (let row = 0; row < this.height; row++) {
       for (let col = 0; col < this.width; col++) {
         const gid = this.fgData[row * this.width + col]
-        if (!SOLID_GIDS.has(gid) && !ONE_WAY_GIDS.has(gid)) continue
-        const mesh = new THREE.Mesh(boxGeo, hiddenMat)
+        if (!this.solidSet.has(gid) && !this.oneWaySet.has(gid)) continue
+        const mesh = new THREE.Mesh(this.boxGeo, this.hiddenMat)
         mesh.position.set(
           col * this.tileSize + this.tileSize / 2,
           tiledToWorldY(row * this.tileSize + this.tileSize / 2),
@@ -139,7 +214,42 @@ export class TilemapWorld {
         this.colliderGrid[row * this.width + col] = mesh
       }
     }
-    void assets
+  }
+
+  public setCollisionSets(solidGids: Iterable<number>, oneWayGids: Iterable<number>): void {
+    this.solidSet = new Set(solidGids)
+    this.oneWaySet = new Set(oneWayGids)
+    this.rebuildColliders()
+  }
+
+  public setTile(layer: 'terrain' | 'walls', col: number, row: number, gid: number): boolean {
+    if (col < 0 || col >= this.width || row < 0 || row >= this.height) return false
+    const idx = row * this.width + col
+    if (layer === 'walls') {
+      if (this.wallsData[idx] === gid) return false
+      this.wallsData[idx] = gid
+    } else {
+      if (this.fgData[idx] === gid) return false
+      this.fgData[idx] = gid
+    }
+    return true
+  }
+
+  static fromLevelDoc(doc: LevelDocument, assets: GameAssets): TilemapWorld {
+    const wallsMeta = doc.layers.find((l) => l.id === 'walls')
+    const terrainMeta = doc.layers.find((l) => l.id === 'terrain')
+    return new TilemapWorld(
+      doc.meta.width,
+      doc.meta.height,
+      doc.meta.tileSize,
+      doc.tileLayers.walls,
+      doc.tileLayers.terrain,
+      doc.solidGids,
+      doc.oneWayGids,
+      assets,
+      wallsMeta?.z ?? -1,
+      terrainMeta?.z ?? 0
+    )
   }
 
   static async load(url: string, assets: GameAssets): Promise<TilemapWorld> {
@@ -148,23 +258,20 @@ export class TilemapWorld {
       throw new Error(`Failed to load tilemap: ${url} (${res.status})`)
     }
     const mapData = (await res.json()) as TiledMapJson
-
     const layer2 = mapData.layers.find((l) => l.name === 'Tile Layer 2')
-    const layer1 = mapData.layers.find((l) => l.name === 'Tile Layer 1')
+    const layer1 = mapData.layers.find((l) => l.name === 'Tile Layer 1') ?? mapData.layers[0]
+    const wallsData = layer2 ? layer2.data : new Array(mapData.width * mapData.height).fill(0)
 
-    const wallsTileset = mapData.tilesets.find((t) => t.name === 'walls')
-    const mainTileset = mapData.tilesets.find((t) => t.name === 'tileset')
-
-    const wallsMesh =
-      layer2 && wallsTileset
-        ? TilemapWorld.buildLayerMesh(layer2, wallsTileset, assets.env.walls, -1)
-        : null
-    const fgMesh =
-      layer1 && mainTileset
-        ? TilemapWorld.buildLayerMesh(layer1, mainTileset, assets.env.tilesets, 0)
-        : null
-
-    return new TilemapWorld(mapData, assets, wallsMesh, fgMesh)
+    return new TilemapWorld(
+      mapData.width,
+      mapData.height,
+      mapData.tilewidth,
+      wallsData,
+      layer1.data,
+      SOLID_GIDS,
+      ONE_WAY_GIDS,
+      assets
+    )
   }
 
   private static buildLayerMesh(
@@ -230,11 +337,11 @@ export class TilemapWorld {
   }
 
   public isSolidTile(col: number, row: number): boolean {
-    return SOLID_GIDS.has(this.getGid(col, row))
+    return this.solidSet.has(this.getGid(col, row))
   }
 
   public isOneWayTile(col: number, row: number): boolean {
-    return ONE_WAY_GIDS.has(this.getGid(col, row))
+    return this.oneWaySet.has(this.getGid(col, row))
   }
 
   public worldToCol(x: number): number {

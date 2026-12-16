@@ -438,6 +438,31 @@ export class Player {
     this.vx = this.box.x < fromX ? -100 : 100
     this.onFloor = false
   }
+
+  public syncEditPreview(dt: number, tiledX: number, tiledY: number): void {
+    this.box.x = tiledX
+    this.box.y = tiledToWorldY(tiledY)
+    this.animator.play('idle')
+    this.animator.update(dt)
+    this.mesh.position.set(this.box.x, this.box.y + this.visualOffsetY, 2)
+    this.mesh.scale.x = 1
+    this.chargeAura.visible = false
+    this.chargeSprite.visible = false
+    this.chargeParticles.points.visible = false
+  }
+
+  public destroy(scene: THREE.Scene): void {
+    scene.remove(this.mesh)
+    this.mesh.geometry.dispose()
+    ;(this.mesh.material as THREE.Material).dispose()
+    scene.remove(this.chargeAura)
+    this.chargeAura.geometry.dispose()
+    this.chargeAuraMat.dispose()
+    scene.remove(this.chargeSprite)
+    this.chargeSprite.geometry.dispose()
+    ;(this.chargeSprite.material as THREE.Material).dispose()
+    disposeParticleSystem(this.chargeParticles, scene)
+  }
 }
 
 export interface Enemy {
