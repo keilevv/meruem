@@ -1,0 +1,206 @@
+import * as THREE from 'three'
+
+export interface SpriteSheetDef {
+  texture: THREE.Texture
+  frames: number
+  frameWidth: number
+  frameHeight: number
+}
+
+export interface GameAssets {
+  env: {
+    background: THREE.Texture
+    middleground: THREE.Texture
+    tilesets: THREE.Texture
+    walls: THREE.Texture
+  }
+  props: Record<string, { texture: THREE.Texture; width: number; height: number }>
+  playerAnims: Record<string, THREE.Texture[]>
+  fxAnims: {
+    charge: THREE.Texture[]
+    fly: THREE.Texture[]
+    impact: THREE.Texture[]
+  }
+  sheets: {
+    crabIdle: SpriteSheetDef
+    crabWalk: SpriteSheetDef
+    jumperIdle: SpriteSheetDef
+    jumperJump: SpriteSheetDef
+    octopus: SpriteSheetDef
+    shot: SpriteSheetDef
+    impact: SpriteSheetDef
+    enemyDeath: SpriteSheetDef
+    powerUp: SpriteSheetDef
+  }
+}
+
+const textureLoader = new THREE.TextureLoader()
+
+function configurePixelTexture(tex: THREE.Texture, repeatX = false): THREE.Texture {
+  tex.magFilter = THREE.NearestFilter
+  tex.minFilter = THREE.NearestFilter
+  tex.generateMipmaps = false
+  tex.colorSpace = THREE.SRGBColorSpace
+  tex.wrapS = repeatX ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping
+  tex.wrapT = THREE.ClampToEdgeWrapping
+  tex.needsUpdate = true
+  return tex
+}
+
+function loadTexture(url: string, repeatX = false): Promise<THREE.Texture> {
+  return new Promise((resolve, reject) => {
+    textureLoader.load(
+      url,
+      (tex) => resolve(configurePixelTexture(tex, repeatX)),
+      undefined,
+      (err) => reject(new Error(`Failed to load texture: ${url} (${String(err)})`))
+    )
+  })
+}
+
+async function loadFrames(urls: string[]): Promise<THREE.Texture[]> {
+  return Promise.all(urls.map((u) => loadTexture(u)))
+}
+
+async function loadSheet(url: string, frames: number): Promise<SpriteSheetDef> {
+  const texture = await loadTexture(url)
+  const img = texture.image as { width: number; height: number }
+  return {
+    texture,
+    frames,
+    frameWidth: img.width / frames,
+    frameHeight: img.height,
+  }
+}
+
+function numberedPaths(prefix: string, count: number): string[] {
+  return Array.from({ length: count }, (_, i) => `${prefix}${i + 1}.png`)
+}
+
+export async function loadAllAssets(): Promise<GameAssets> {
+  const [
+    background,
+    middleground,
+    tilesets,
+    walls,
+    gate01,
+    plantBig,
+    plantSmall,
+    stalactite,
+    stoneHead,
+    stone,
+    playerIdle,
+    playerRun,
+    playerRunShot,
+    playerJump,
+    playerDuck,
+    playerStand,
+    playerHurt,
+    playerCling,
+    crabIdle,
+    crabWalk,
+    jumperIdle,
+    jumperJump,
+    octopus,
+    shot,
+    impact,
+    enemyDeath,
+    powerUp,
+    fxCharge,
+    fxFly,
+    fxImpact,
+  ] = await Promise.all([
+    loadTexture('/Assets/PNG/environment/layers/background.png', true),
+    loadTexture('/Assets/PNG/environment/layers/middleground.png', true),
+    loadTexture('/Assets/PNG/environment/layers/tilesets.png'),
+    loadTexture('/Assets/PNG/environment/layers/walls.png'),
+    loadTexture('/Assets/PNG/environment/props/gate-01.png'),
+    loadTexture('/Assets/PNG/environment/props/plant-big.png'),
+    loadTexture('/Assets/PNG/environment/props/plant-small.png'),
+    loadTexture('/Assets/PNG/environment/props/stalactite.png'),
+    loadTexture('/Assets/PNG/environment/props/stone-head.png'),
+    loadTexture('/Assets/PNG/environment/props/stone.png'),
+    loadFrames(numberedPaths('/Assets/PNG/sprites/player/player-idle/player-idle-', 4)),
+    loadFrames(numberedPaths('/Assets/PNG/sprites/player/player-run/player-run-', 10)),
+    loadFrames(numberedPaths('/Assets/PNG/sprites/player/player-run-shot/player-run-shot-', 10)),
+    loadFrames(numberedPaths('/Assets/PNG/sprites/player/player-jump/player-jump-', 6)),
+    loadFrames(['/Assets/PNG/sprites/player/player-duck/player-duck.png']),
+    loadFrames(numberedPaths('/Assets/PNG/sprites/player/player-stand/player-stand-', 3)),
+    loadFrames(numberedPaths('/Assets/PNG/sprites/player/player-hurt/player-hurt-', 2)),
+    loadFrames(['/Assets/PNG/sprites/player/player-cling/player-cling.png']),
+    loadSheet('/Assets/PNG/spritesheets/enemies/crab-idle.png', 4),
+    loadSheet('/Assets/PNG/spritesheets/enemies/crab-walk.png', 4),
+    loadSheet('/Assets/PNG/spritesheets/enemies/jumper-idle.png', 4),
+    loadSheet('/Assets/PNG/spritesheets/enemies/jumper-jump.png', 1),
+    loadSheet('/Assets/PNG/spritesheets/enemies/octopus.png', 4),
+    loadSheet('/Assets/PNG/spritesheets/Fx/shot.png', 2),
+    loadSheet('/Assets/PNG/spritesheets/Fx/impact.png', 5),
+    loadSheet('/Assets/PNG/spritesheets/Fx/enemy-death.png', 5),
+    loadSheet('/Assets/PNG/spritesheets/Fx/power-up.png', 7),
+    loadFrames([
+      '/Assets/PNG/sprites/Fx/shot-new/charge/sprite_01.png',
+      '/Assets/PNG/sprites/Fx/shot-new/charge/sprite_02.png',
+      '/Assets/PNG/sprites/Fx/shot-new/charge/sprite_04.png',
+      '/Assets/PNG/sprites/Fx/shot-new/charge/sprite_05.png',
+      '/Assets/PNG/sprites/Fx/shot-new/charge/sprite_06.png',
+      '/Assets/PNG/sprites/Fx/shot-new/charge/sprite_07.png',
+      '/Assets/PNG/sprites/Fx/shot-new/charge/sprite_08.png',
+      '/Assets/PNG/sprites/Fx/shot-new/charge/sprite_09.png',
+      '/Assets/PNG/sprites/Fx/shot-new/charge/sprite_10.png',
+    ]),
+    loadFrames([
+      '/Assets/PNG/sprites/Fx/shot-new/fly/sprite_01.png',
+      '/Assets/PNG/sprites/Fx/shot-new/fly/sprite_02.png',
+      '/Assets/PNG/sprites/Fx/shot-new/fly/sprite_03.png',
+      '/Assets/PNG/sprites/Fx/shot-new/fly/sprite_04.png',
+      '/Assets/PNG/sprites/Fx/shot-new/fly/sprite_05.png',
+      '/Assets/PNG/sprites/Fx/shot-new/fly/sprite_08.png',
+      '/Assets/PNG/sprites/Fx/shot-new/fly/sprite_12.png',
+    ]),
+    loadFrames(numberedPaths('/Assets/PNG/sprites/Fx/impact/impact-', 5)),
+  ])
+
+  const propEntry = (texture: THREE.Texture) => {
+    const img = texture.image as { width: number; height: number }
+    return { texture, width: img.width, height: img.height }
+  }
+
+  return {
+    env: { background, middleground, tilesets, walls },
+    props: {
+      'gate-01': propEntry(gate01),
+      'plant-big': propEntry(plantBig),
+      'plant-small': propEntry(plantSmall),
+      stalactite: propEntry(stalactite),
+      'stone-head': propEntry(stoneHead),
+      stone: propEntry(stone),
+    },
+    playerAnims: {
+      idle: playerIdle,
+      run: playerRun,
+      'run-shot': playerRunShot,
+      jump: playerJump,
+      fall: playerJump.slice(2, 6),
+      duck: playerDuck,
+      shooting: playerStand,
+      hurt: playerHurt,
+      cling: playerCling,
+    },
+    fxAnims: {
+      charge: fxCharge,
+      fly: fxFly,
+      impact: fxImpact,
+    },
+    sheets: {
+      crabIdle,
+      crabWalk,
+      jumperIdle,
+      jumperJump,
+      octopus,
+      shot,
+      impact,
+      enemyDeath,
+      powerUp,
+    },
+  }
+}

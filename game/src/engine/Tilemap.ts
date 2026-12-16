@@ -1,0 +1,369 @@
+import * as THREE from 'three'
+import type { GameAssets } from './AssetManager'
+
+export interface TiledLayer {
+  name: string
+  data: number[]
+  width: number
+  height: number
+  offsetx?: number
+  offsety?: number
+  visible: boolean
+}
+
+export interface TiledTileset {
+  name: string
+  firstgid: number
+  columns: number
+  tilecount: number
+  tilewidth: number
+  tileheight: number
+  imagewidth: number
+  imageheight: number
+}
+
+export interface TiledMapJson {
+  width: number
+  height: number
+  tilewidth: number
+  tileheight: number
+  layers: TiledLayer[]
+  tilesets: TiledTileset[]
+}
+
+export interface AABB {
+  x: number // center x
+  y: number // center y
+  hw: number // half width
+  hh: number // half height
+}
+
+// Solid collision GIDs matching Phaser Demo/game.js
+const SOLID_GIDS = new Set<number>([
+  27, 28, 29, 30, 31, 33,
+  76, 78, 81, 83, 85, 87, 89, 93,
+  100, 102, 114, 116, 119,
+  166, 170, 172, 173, 175, 177, 179, 180,
+  182, 183, 184, 185,
+  206, 207, 209, 214, 215,
+  230, 231, 233, 238, 239,
+  248, 249, 251, 252, 254, 255, 256, 257, 259, 260,
+])
+
+// One-way bridge/platform GIDs (stand on top, jump through from below)
+const ONE_WAY_GIDS = new Set<number>([
+  36, 37, 38, 39, 41, 42, 43, 187, 188,
+])
+
+export const WORLD_VISIBLE_HEIGHT = 352 // 22 * 16 matching environment-preview.png
+
+export function tiledToWorldY(tiledY: number): number {
+  return WORLD_VISIBLE_HEIGHT - tiledY
+}
+
+function createTileInstancedMaterial(texture: THREE.Texture): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      map: { value: texture },
+    },
+    vertexShader: `
+      attribute vec4 instanceUv;
+      varying vec2 vUv;
+      void main() {
+        vUv = instanceUv.xy + uv * instanceUv.zw;
+        gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform sampler2D map;
+      varying vec2 vUv;
+      void main() {
+        vec4 texel = texture2D(map, vUv);
+        if (texel.a < 0.1) discard;
+        gl_FragColor = texel;
+        #include <colorspace_fragment>
+      }
+    `,
+    transparent: true,
+    depthTest: true,
+    depthWrite: true,
+  })
+}
+
+export class TilemapWorld {
+  public readonly width: number
+  public readonly height: number
+  public readonly tileSize: number
+  public readonly worldWidth: number
+  public readonly worldHeight: number
+  public readonly wallsMesh: THREE.InstancedMesh | null = null
+  public readonly foregroundMesh: THREE.InstancedMesh | null = null
+
+  private readonly fgData: number[]
+  private readonly colliderGrid: (THREE.Mesh | null)[]
+  private readonly raycaster = new THREE.Raycaster()
+
+  private constructor(
+    mapData: TiledMapJson,
+    assets: GameAssets,
+    wallsMesh: THREE.InstancedMesh | null,
+    foregroundMesh: THREE.InstancedMesh | null
+  ) {
+    this.width = mapData.width
+    this.height = mapData.height
+    this.tileSize = mapData.tilewidth
+    this.worldWidth = this.width * this.tileSize
+    this.worldHeight = WORLD_VISIBLE_HEIGHT
+    this.wallsMesh = wallsMesh
+    this.foregroundMesh = foregroundMesh
+
+    const fgLayer = mapData.layers.find((l) => l.name === 'Tile Layer 1') ?? mapData.layers[0]
+    this.fgData = fgLayer.data
+
+    // Build lightweight invisible top-surface/tile colliders for Raycaster ground checks
+    this.colliderGrid = new Array(this.fgData.length).fill(null)
+    const boxGeo = new THREE.PlaneGeometry(this.tileSize, this.tileSize)
+    const hiddenMat = new THREE.MeshBasicMaterial({ visible: false, side: THREE.DoubleSide })
+
+    for (let row = 0; row < this.height; row++) {
+      for (let col = 0; col < this.width; col++) {
+        const gid = this.fgData[row * this.width + col]
+        if (!SOLID_GIDS.has(gid) && !ONE_WAY_GIDS.has(gid)) continue
+        const mesh = new THREE.Mesh(boxGeo, hiddenMat)
+        mesh.position.set(
+          col * this.tileSize + this.tileSize / 2,
+          tiledToWorldY(row * this.tileSize + this.tileSize / 2),
+          0
+        )
+        mesh.updateMatrixWorld()
+        this.colliderGrid[row * this.width + col] = mesh
+      }
+    }
+    void assets
+  }
+
+  static async load(url: string, assets: GameAssets): Promise<TilemapWorld> {
+    const res = await fetch(url)
+    if (!res.ok) {
+      throw new Error(`Failed to load tilemap: ${url} (${res.status})`)
+    }
+    const mapData = (await res.json()) as TiledMapJson
+
+    const layer2 = mapData.layers.find((l) => l.name === 'Tile Layer 2')
+    const layer1 = mapData.layers.find((l) => l.name === 'Tile Layer 1')
+
+    const wallsTileset = mapData.tilesets.find((t) => t.name === 'walls')
+    const mainTileset = mapData.tilesets.find((t) => t.name === 'tileset')
+
+    const wallsMesh =
+      layer2 && wallsTileset
+        ? TilemapWorld.buildLayerMesh(layer2, wallsTileset, assets.env.walls, -1)
+        : null
+    const fgMesh =
+      layer1 && mainTileset
+        ? TilemapWorld.buildLayerMesh(layer1, mainTileset, assets.env.tilesets, 0)
+        : null
+
+    return new TilemapWorld(mapData, assets, wallsMesh, fgMesh)
+  }
+
+  private static buildLayerMesh(
+    layer: TiledLayer,
+    tileset: TiledTileset,
+    texture: THREE.Texture,
+    zPos: number
+  ): THREE.InstancedMesh {
+    const ts = tileset.tilewidth
+    const cols = tileset.columns
+    const rows = Math.round(tileset.imageheight / tileset.tileheight)
+
+    const entries: { col: number; row: number; localId: number }[] = []
+    for (let r = 0; r < layer.height; r++) {
+      for (let c = 0; c < layer.width; c++) {
+        const gid = layer.data[r * layer.width + c]
+        if (gid >= tileset.firstgid && gid < tileset.firstgid + tileset.tilecount) {
+          entries.push({ col: c, row: r, localId: gid - tileset.firstgid })
+        }
+      }
+    }
+
+    const geometry = new THREE.PlaneGeometry(ts, ts)
+    const material = createTileInstancedMaterial(texture)
+    const mesh = new THREE.InstancedMesh(geometry, material, Math.max(1, entries.length))
+    mesh.frustumCulled = false
+
+    const uvArray = new Float32Array(Math.max(1, entries.length) * 4)
+    const dummy = new THREE.Object3D()
+
+    entries.forEach((entry, i) => {
+      const tileCol = entry.localId % cols
+      const tileRow = Math.floor(entry.localId / cols)
+
+      // Small half-texel inset prevents atlas bleeding across tile borders
+      const epsU = 0.05 / tileset.imagewidth
+      const epsV = 0.05 / tileset.imageheight
+      const u0 = tileCol / cols + epsU
+      const uSize = 1 / cols - epsU * 2
+      const v0 = 1 - (tileRow + 1) / rows + epsV
+      const vSize = 1 / rows - epsV * 2
+
+      uvArray[i * 4 + 0] = u0
+      uvArray[i * 4 + 1] = v0
+      uvArray[i * 4 + 2] = uSize
+      uvArray[i * 4 + 3] = vSize
+
+      const worldX = entry.col * ts + ts / 2
+      const worldY = tiledToWorldY(entry.row * ts + ts / 2)
+      dummy.position.set(worldX, worldY, zPos)
+      dummy.updateMatrix()
+      mesh.setMatrixAt(i, dummy.matrix)
+    })
+
+    geometry.setAttribute('instanceUv', new THREE.InstancedBufferAttribute(uvArray, 4))
+    mesh.instanceMatrix.needsUpdate = true
+    return mesh
+  }
+
+  public getGid(col: number, row: number): number {
+    if (col < 0 || col >= this.width || row < 0 || row >= this.height) return 207
+    return this.fgData[row * this.width + col]
+  }
+
+  public isSolidTile(col: number, row: number): boolean {
+    return SOLID_GIDS.has(this.getGid(col, row))
+  }
+
+  public isOneWayTile(col: number, row: number): boolean {
+    return ONE_WAY_GIDS.has(this.getGid(col, row))
+  }
+
+  public worldToCol(x: number): number {
+    return Math.floor(x / this.tileSize)
+  }
+
+  public worldToRow(y: number): number {
+    return Math.floor((WORLD_VISIBLE_HEIGHT - y) / this.tileSize)
+  }
+
+  /**
+   * Manual raycast ground-check using Three.js Raycaster against nearby tile colliders.
+   */
+  public raycastGround(box: AABB): boolean {
+    const leftCol = this.worldToCol(box.x - box.hw + 1)
+    const rightCol = this.worldToCol(box.x + box.hw - 1)
+    const feetRow = this.worldToRow(box.y - box.hh - 1)
+
+    const candidates: THREE.Object3D[] = []
+    for (let r = Math.max(0, feetRow - 1); r <= Math.min(this.height - 1, feetRow + 1); r++) {
+      for (let c = Math.max(0, leftCol); c <= Math.min(this.width - 1, rightCol); c++) {
+        const m = this.colliderGrid[r * this.width + c]
+        if (m) candidates.push(m)
+      }
+    }
+    if (candidates.length === 0) return false
+
+    const origins = [
+      new THREE.Vector3(box.x - box.hw + 1.5, box.y - box.hh + 2, 0),
+      new THREE.Vector3(box.x + box.hw - 1.5, box.y - box.hh + 2, 0),
+    ]
+    const down = new THREE.Vector3(0, -1, 0)
+
+    for (const origin of origins) {
+      this.raycaster.set(origin, down)
+      this.raycaster.near = 0
+      this.raycaster.far = 3.5
+      if (this.raycaster.intersectObjects(candidates, false).length > 0) {
+        return true
+      }
+    }
+    return false
+  }
+
+  /**
+   * Resolves AABB movement against solid and one-way tiles.
+   * Returns collision flags { onFloor, hitWall, hitCeiling }.
+   */
+  public moveAndCollide(
+    box: AABB,
+    vx: number,
+    vy: number,
+    dt: number
+  ): { onFloor: boolean; hitWall: boolean; hitCeiling: boolean; vx: number; vy: number } {
+    const ts = this.tileSize
+    let hitWall = false
+    let hitCeiling = false
+    let onFloor = false
+
+    // Horizontal pass
+    box.x += vx * dt
+    const minRowX = this.worldToRow(box.y + box.hh - 1)
+    const maxRowX = this.worldToRow(box.y - box.hh + 1)
+
+    if (vx > 0) {
+      const rightCol = this.worldToCol(box.x + box.hw)
+      for (let r = minRowX; r <= maxRowX; r++) {
+        if (this.isSolidTile(rightCol, r)) {
+          box.x = rightCol * ts - box.hw - 0.001
+          vx = 0
+          hitWall = true
+          break
+        }
+      }
+    } else if (vx < 0) {
+      const leftCol = this.worldToCol(box.x - box.hw)
+      for (let r = minRowX; r <= maxRowX; r++) {
+        if (this.isSolidTile(leftCol, r)) {
+          box.x = (leftCol + 1) * ts + box.hw + 0.001
+          vx = 0
+          hitWall = true
+          break
+        }
+      }
+    }
+
+    // Vertical pass
+    const prevBottom = box.y - box.hh
+    box.y += vy * dt
+    const minColY = this.worldToCol(box.x - box.hw + 0.5)
+    const maxColY = this.worldToCol(box.x + box.hw - 0.5)
+
+    if (vy <= 0) {
+      const bottomRow = this.worldToRow(box.y - box.hh)
+      const tileTop = tiledToWorldY(bottomRow * ts)
+      for (let c = minColY; c <= maxColY; c++) {
+        const solid = this.isSolidTile(c, bottomRow)
+        const oneWay = this.isOneWayTile(c, bottomRow) && prevBottom >= tileTop - 3
+        if (solid || oneWay) {
+          box.y = tileTop + box.hh
+          vy = 0
+          onFloor = true
+          break
+        }
+      }
+    } else {
+      const topRow = this.worldToRow(box.y + box.hh)
+      for (let c = minColY; c <= maxColY; c++) {
+        if (this.isSolidTile(c, topRow)) {
+          const tileBottom = tiledToWorldY((topRow + 1) * ts)
+          box.y = tileBottom - box.hh - 0.001
+          vy = 0
+          hitCeiling = true
+          break
+        }
+      }
+    }
+
+    // Confirm ground contact via Raycaster when resting
+    if (!onFloor && vy <= 0) {
+      onFloor = this.raycastGround(box)
+    }
+
+    return { onFloor, hitWall, hitCeiling, vx, vy }
+  }
+
+  public isPointSolid(x: number, y: number): boolean {
+    const col = this.worldToCol(x)
+    const row = this.worldToRow(y)
+    return this.isSolidTile(col, row)
+  }
+}

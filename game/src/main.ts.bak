@@ -1,0 +1,170 @@
+import './style.css'
+import * as THREE from 'three'
+
+// Three.js renderer
+const renderer = new THREE.WebGLRenderer()
+renderer.setSize(window.innerWidth, window.innerHeight)
+renderer.setPixelRatio(window.devicePixelRatio)
+renderer.domElement.style.display = 'block'
+document.body.appendChild(renderer.domel)
+
+// Three layered scenes
+const backgroundScene = new THREE.Scene()
+const middlegroundScene = new THREE.Scene()
+const foregroundScene = new THREE.Scene()
+
+// Orthographic camera for pixel-perfect 2.5D
+const camera = new THREE.OrthographicCamera(-12, 12, 9.6, -9.6, 0.1, 100)
+camera.position.z = 10
+const aspect = window.innerWidth / window.innerHeight
+camera.left = -12 * aspect
+camera.right = 12 * aspect
+camera.top = 9.6
+camera.bottom = -9.6
+camera.updateProjectionMatrix()
+
+// Player
+let playerVelocityY = 0
+const gravity = 300
+let isOnGround = false
+
+const playerMaterial = new THREE.SpriteMaterial({ color: 0xffffff, transparent: true })
+const player = new THREE.Sprite(playerMaterial)
+player.position.set(0, 0, 0.1)
+player.scale.set(2, 2, 1)
+foregroundScene.add(player)
+
+// Ground
+const ground = new THREE.Mesh(
+  new THREE.PlaneGeometry(24, 24),
+  new THREE.MeshBasicMaterial({ visible: false, color: 0x00ff00 })
+)
+ground.rotation.x = -Math.PI / 2
+ground.position.y = -4.8
+foregroundScene.add(ground)
+
+// Input
+const keys: Record<string, boolean> = { left: false, right: false, up: false, down: false, jump: false, attack: false }
+window.addEventListener('keydown', (e) => { switch (e.code) { case 'ArrowLeft': keys.left = true; break; case 'ArrowRight': keys.right = true; break; case 'Space': keys.jump = true; break; case 'KeyZ': keys.attack = true; break; } })
+window.addEventListener('keyup', (e) => { switch (e.code) { case 'ArrowLeft': keys.left = false; break; case 'ArrowRight': keys.right = false; break; case 'Space': keys.jump = false; break; case 'KeyZ': keys.attack = false; break; } }
+
+// Enemy colors (fallback if textures fail)
+const enemyColors: Record<string, number> = {
+  crab: 0xff0000,
+  jumper: 0x00ff00,
+  octopus: 0x0000ff
+}
+
+// Create enemy sprite
+function createEnemy(x: number, y: number, type: string): THREE.Sprite {
+  const color = enemyColors[type] || 0xffffff
+  const enemyMaterial = new THREE.SpriteMaterial({ color, transparent: true })
+  const sprite = new THREE.Sprite(enemyMaterial)
+  sprite.position.set(x, y, 0.1)
+  sprite.scale.set(2, 2, 1)
+  foregroundScene.add(sprite)
+  return sprite
+}
+
+// Spawn enemies: 2 Crabs, 2 Jumpers, 2 Octopuses (from Phaser demo layout)
+const enemies: THREE.Sprite[] = [
+  createEnemy(56 * 16, 6 * 16, 'crab'),
+  createEnemy(12 * 16, 18 * 16, 'crab'),
+  createEnemy(30 * 16, 5 * 16, 'jumper'),
+  createEnemy(48 * 16, 5 * 16, 'jumper'),
+  createEnemy(52 * 16, 17 * 16, 'octopus'),
+  createEnemy(23 * 16, 17 * 16, 'octopus')
+]
+
+// Enemy timers for AI
+let enemyTimers: Record<string, number> = {
+  crab: 0,
+  jumper: 0,
+  octopus: 0
+}
+
+// Parallax offsets
+let bgX = 0
+let mgX = 0
+const bgSpeed = 0.1
+const mgSpeed = 0.3
+
+// Game loop
+let lastRender = 0
+function animate(time: number) {
+  requestAnimationFrame(animate)
+
+  const delta = (time - (lastRender || time)) / 1000
+  lastRender = time
+
+  // Parallax scrolling
+  bgX -= bgSpeed * delta
+  mgX -= mgSpeed * delta
+
+  // Input
+  if (keys.left) player.position.x -= 100 * delta
+  if (keys.right) player.position.x += 100 * delta
+  if (keys.up) player.position.y += 100 * delta
+  if (keys.down) player.position.y -= 100 * delta
+  if (keys.jump && isOnGround) { playerVelocityY = -350 * delta; isOnGround = false }
+  playerVelocityY += gravity * delta
+  player.position.y += playerVelocityY * delta
+
+  // Ground check
+  const gRay = new THREE.Raycaster()
+  gRay.set(player.position, new THREE.Vector3(0, -1, 0))
+  isOnGround = gRay.intersectObjects([ground]).length > 0
+
+  // Enemy AI
+  enemyTimers.crab += delta
+  enemyTimers.jumper += delta
+  enemyTimers.octopus += delta
+
+  // Crab: patrol back-and-forth using sin wave
+  enemies.forEach((sprite, i) => {
+    sprite.position.x += Math.sin(enemyTimers.crab * 2 + i) * 0.5 * delta
+    if (Math.abs(sprite.position.x) > 5) {
+      sprite.scale.x *= -1
+    }
+  })
+
+  // Jumper: vertical bounce (only for jumpers in designated area)
+  enemies.forEach((sprite, i) => {
+    if (sprite.position.x > 30 * 16 && sprite.position.x < 48 * 16) {
+      sprite.position.y += Math.sin(enemyTimers.jumper * 3) * 0.3 * delta
+    }
+  })
+
+  // Octopus: sinusoidal vertical movement (only for octopuses in designated area)
+  enemies.forEach((sprite, i) => {
+    if (sprite.position.x > 23 * 16 && sprite.position.x < 52 * 16) {
+      sprite.position.y += Math.sin(enemyTimers.octopus * 2) * 0.5 * delta
+    }
+  })
+
+  // Check shot
+  if (keys.attack) {
+    enemies.forEach(sprite => {
+      const dx = Math.abs(player.position.x - sprite.position.x)
+      const dy = Math.abs(player.position.y - sprite.position.y)
+      if (dx < 1 && dy < 1) {
+        sprite.visible = false
+      }
+    })
+    keys.attack = false
+  }
+
+  // Render
+  if (backgroundScene) {
+    backgroundScene.background = new THREE.Color(0x87CEEB)
+  }
+  if (middlegroundScene) {
+    middlegroundScene.position.x = mgX
+  }
+
+  renderer.render(backgroundScene, camera)
+  renderer.render(middlegroundScene, camera)
+  renderer.render(foregroundScene, camera)
+}
+
+requestAnimationFrame(animate)

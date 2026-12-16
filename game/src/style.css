@@ -1,0 +1,39 @@
+/* meruem 2.5D metroidvania - fullscreen pixel-art canvas */
+html,
+body {
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  width: 100%;
+  height: 100%;
+  background: #140c1c;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+#hud {
+  position: fixed;
+  top: 10px;
+  left: 12px;
+  right: 12px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 12px;
+  background: rgba(20, 12, 28, 0.72);
+  border: 1px solid rgba(200, 140, 255, 0.35);
+  border-radius: 6px;
+  color: #f3e8ff;
+  font-size: 12px;
+  pointer-events: none;
+  user-select: none;
+  z-index: 10;
+}
