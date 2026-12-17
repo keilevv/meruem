@@ -98,7 +98,7 @@ See `/meruem/meruem/Assets/` for all available resources:
 - `PNG/spritesheets/player/` - Individual sprite sheet PNGs
 - `PNG/enemies/` + `PNG/spritesheets/enemies/` - Crab, Jumper, Octopus
 - `PNG/environment/layers/` - tilesets, walls, props (8 props total)
-- `PNG/environment/props/` - gate-01/02/03, plant-big/small, stalactite, stone-head, stone
+- `PNG/environment/props/` - gate-1/2/3, plant-big/small, stalactite, stone-head, stone
 - `GIF/player/` & `GIF/enemies/` - Animated reference GIFs
 - `Sound/` - platformer_level04_loop.ogg + .mp3
 - `Phaser Demo/game.js` - reference implementation (701 lines) for gameplay logic

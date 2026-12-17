@@ -105,6 +105,8 @@ export class TilemapWorld {
   private wallsData: number[]
   private solidSet: Set<number>
   private oneWaySet: Set<number>
+  private diagLeftSet: Set<number>
+  private diagRightSet: Set<number>
   private colliderGrid: (THREE.Mesh | null)[] = []
   private readonly raycaster = new THREE.Raycaster()
   private readonly boxGeo: THREE.PlaneGeometry
@@ -120,7 +122,9 @@ export class TilemapWorld {
     oneWayGids: Iterable<number>,
     assets: GameAssets,
     wallsZ = -1,
-    terrainZ = 0
+    terrainZ = 0,
+    diagLeftGids: Iterable<number> = [],
+    diagRightGids: Iterable<number> = []
   ) {
     this.width = width
     this.height = height
@@ -132,6 +136,8 @@ export class TilemapWorld {
     this.fgData = fgData
     this.solidSet = new Set(solidGids)
     this.oneWaySet = new Set(oneWayGids)
+    this.diagLeftSet = new Set(diagLeftGids)
+    this.diagRightSet = new Set(diagRightGids)
     this.boxGeo = new THREE.PlaneGeometry(this.tileSize, this.tileSize)
     this.hiddenMat = new THREE.MeshBasicMaterial({ visible: false, side: THREE.DoubleSide })
 
@@ -216,9 +222,16 @@ export class TilemapWorld {
     }
   }
 
-  public setCollisionSets(solidGids: Iterable<number>, oneWayGids: Iterable<number>): void {
+  public setCollisionSets(
+    solidGids: Iterable<number>,
+    oneWayGids: Iterable<number>,
+    diagLeftGids: Iterable<number> = [],
+    diagRightGids: Iterable<number> = []
+  ): void {
     this.solidSet = new Set(solidGids)
     this.oneWaySet = new Set(oneWayGids)
+    this.diagLeftSet = new Set(diagLeftGids)
+    this.diagRightSet = new Set(diagRightGids)
     this.rebuildColliders()
   }
 
@@ -248,7 +261,9 @@ export class TilemapWorld {
       doc.oneWayGids,
       assets,
       wallsMeta?.z ?? -1,
-      terrainMeta?.z ?? 0
+      terrainMeta?.z ?? 0,
+      doc.diagLeftGids ?? [],
+      doc.diagRightGids ?? []
     )
   }
 
@@ -344,6 +359,14 @@ export class TilemapWorld {
     return this.oneWaySet.has(this.getGid(col, row))
   }
 
+  public isDiagLeftTile(col: number, row: number): boolean {
+    return this.diagLeftSet.has(this.getGid(col, row))
+  }
+
+  public isDiagRightTile(col: number, row: number): boolean {
+    return this.diagRightSet.has(this.getGid(col, row))
+  }
+
   public worldToCol(x: number): number {
     return Math.floor(x / this.tileSize)
   }
@@ -405,11 +428,26 @@ export class TilemapWorld {
     box.x += vx * dt
     const minRowX = this.worldToRow(box.y + box.hh - 1)
     const maxRowX = this.worldToRow(box.y - box.hh + 1)
+    const centerColNow = this.worldToCol(box.x)
+    const feetRowNow = this.worldToRow(box.y - box.hh + 2)
+    const onSlopeNow =
+      this.isDiagLeftTile(centerColNow, feetRowNow) ||
+      this.isDiagRightTile(centerColNow, feetRowNow) ||
+      this.isDiagLeftTile(centerColNow, feetRowNow + 1) ||
+      this.isDiagRightTile(centerColNow, feetRowNow + 1)
 
     if (vx > 0) {
       const rightCol = this.worldToCol(box.x + box.hw)
       for (let r = minRowX; r <= maxRowX; r++) {
         if (this.isSolidTile(rightCol, r)) {
+          const tileTop = tiledToWorldY(r * ts)
+          // Allow smooth step-up from an adjacent diagonal slope onto the solid tile top
+          if (onSlopeNow && tileTop - (box.y - box.hh) <= 8) {
+            box.y = tileTop + box.hh
+            vy = 0
+            onFloor = true
+            continue
+          }
           box.x = rightCol * ts - box.hw - 0.001
           vx = 0
           hitWall = true
@@ -420,6 +458,13 @@ export class TilemapWorld {
       const leftCol = this.worldToCol(box.x - box.hw)
       for (let r = minRowX; r <= maxRowX; r++) {
         if (this.isSolidTile(leftCol, r)) {
+          const tileTop = tiledToWorldY(r * ts)
+          if (onSlopeNow && tileTop - (box.y - box.hh) <= 8) {
+            box.y = tileTop + box.hh
+            vy = 0
+            onFloor = true
+            continue
+          }
           box.x = (leftCol + 1) * ts + box.hw + 0.001
           vx = 0
           hitWall = true
@@ -463,6 +508,28 @@ export class TilemapWorld {
     // Confirm ground contact via Raycaster when resting
     if (!onFloor && vy <= 0) {
       onFloor = this.raycastGround(box)
+    }
+
+    // Diagonal slope resolution ('/' and '\')
+    if (vy <= 0) {
+      const centerCol = this.worldToCol(box.x)
+      const feetRow = this.worldToRow(box.y - box.hh + 2)
+      for (let r = feetRow - 1; r <= feetRow + 1; r++) {
+        const isLeft = this.isDiagLeftTile(centerCol, r)
+        const isRight = this.isDiagRightTile(centerCol, r)
+        if (!isLeft && !isRight) continue
+
+        const tileLeft = centerCol * ts
+        const u = Math.max(0, Math.min(1, (box.x - tileLeft) / ts))
+        const tileBottom = tiledToWorldY((r + 1) * ts)
+        const slopeY = tileBottom + (isLeft ? u : 1 - u) * ts
+        if (box.y - box.hh <= slopeY + 2 && box.y - box.hh >= tileBottom - 4) {
+          box.y = slopeY + box.hh
+          vy = 0
+          onFloor = true
+          break
+        }
+      }
     }
 
     return { onFloor, hitWall, hitCeiling, vx, vy }

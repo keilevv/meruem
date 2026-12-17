@@ -42,6 +42,11 @@ export interface EntityPropsDef {
   width: number
   height: number
   facing: 1 | -1
+  rotation?: number // degrees
+  scaleX?: number
+  scaleY?: number
+  flipX?: boolean
+  flipY?: boolean
 }
 
 export interface EntityDef {
@@ -63,6 +68,11 @@ export interface PropDef {
   x: number // tiled pixel left
   y: number // tiled pixel top
   z: number
+  rotation?: number // degrees
+  scaleX?: number
+  scaleY?: number
+  flipX?: boolean
+  flipY?: boolean
 }
 
 export interface LayerMeta {
@@ -100,6 +110,8 @@ export interface LevelDocument {
   }
   solidGids: number[]
   oneWayGids: number[]
+  diagLeftGids?: number[]  // '/' slope (rises left-to-right)
+  diagRightGids?: number[] // '\' slope (falls left-to-right)
   props: PropDef[]
   entities: EntityDef[]
 }
@@ -344,8 +356,10 @@ export function createDefaultLevelFromTiled(tiled: TiledMapJson): LevelDocument 
     },
     solidGids: [...DEFAULT_SOLID_GIDS],
     oneWayGids: [...DEFAULT_ONE_WAY_GIDS],
+    diagLeftGids: [],
+    diagRightGids: [],
     props: [
-      { id: 'prop_gate', name: 'Gate 01', propKey: 'gate-01', x: 0, y: 72, z: 0.6 },
+      { id: 'prop_gate', name: 'Gate 01', propKey: 'gate-1', x: 0, y: 72, z: 0.6 },
       { id: 'prop_plant1', name: 'Plant Big (Start)', propKey: 'plant-big', x: 64, y: 72, z: 0.5 },
       { id: 'prop_plant2', name: 'Plant Small (Mid)', propKey: 'plant-small', x: 520, y: 68, z: 0.5 },
       { id: 'prop_plant3', name: 'Plant Small (Low)', propKey: 'plant-small', x: 300, y: 294, z: 0.5 },

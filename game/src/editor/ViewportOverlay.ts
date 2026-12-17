@@ -120,21 +120,26 @@ export class ViewportOverlay {
     const terrain = doc.tileLayers.terrain
     const solid = new Set(doc.solidGids)
     const oneway = new Set(doc.oneWayGids)
+    const diagLeft = new Set(doc.diagLeftGids ?? [])
+    const diagRight = new Set(doc.diagRightGids ?? [])
 
     const solidPts: THREE.Vector3[] = []
     const oneWayPts: THREE.Vector3[] = []
+    const diagPts: THREE.Vector3[] = []
 
     for (let r = 0; r < height; r++) {
       for (let c = 0; c < width; c++) {
         const gid = terrain[r * width + c]
         const isSolid = solid.has(gid)
         const isOneWay = oneway.has(gid)
-        if (!isSolid && !isOneWay) continue
+        const isDiagL = diagLeft.has(gid)
+        const isDiagR = diagRight.has(gid)
+        if (!isSolid && !isOneWay && !isDiagL && !isDiagR) continue
 
-        const x0 = c * tileSize + 1
-        const x1 = (c + 1) * tileSize - 1
-        const yTop = tiledToWorldY(r * tileSize + 1)
-        const yBot = tiledToWorldY((r + 1) * tileSize - 1)
+        const x0 = c * tileSize
+        const x1 = (c + 1) * tileSize
+        const yTop = tiledToWorldY(r * tileSize)
+        const yBot = tiledToWorldY((r + 1) * tileSize)
 
         if (isSolid) {
           solidPts.push(
@@ -143,10 +148,24 @@ export class ViewportOverlay {
             new THREE.Vector3(x1, yTop, 9.1), new THREE.Vector3(x0, yTop, 9.1),
             new THREE.Vector3(x0, yTop, 9.1), new THREE.Vector3(x0, yBot, 9.1)
           )
-        } else {
+        } else if (isOneWay) {
           oneWayPts.push(
             new THREE.Vector3(x0, yTop, 9.1), new THREE.Vector3(x1, yTop, 9.1),
             new THREE.Vector3(x0, yTop - 3, 9.1), new THREE.Vector3(x1, yTop - 3, 9.1)
+          )
+        } else if (isDiagL) {
+          // '/' slope: bottom-left to top-right
+          diagPts.push(
+            new THREE.Vector3(x0, yBot, 9.15), new THREE.Vector3(x1, yTop, 9.15),
+            new THREE.Vector3(x0, yBot, 9.15), new THREE.Vector3(x1, yBot, 9.15),
+            new THREE.Vector3(x1, yBot, 9.15), new THREE.Vector3(x1, yTop, 9.15)
+          )
+        } else if (isDiagR) {
+          // '\' slope: top-left to bottom-right
+          diagPts.push(
+            new THREE.Vector3(x0, yTop, 9.15), new THREE.Vector3(x1, yBot, 9.15),
+            new THREE.Vector3(x0, yBot, 9.15), new THREE.Vector3(x1, yBot, 9.15),
+            new THREE.Vector3(x0, yTop, 9.15), new THREE.Vector3(x0, yBot, 9.15)
           )
         }
       }
@@ -165,6 +184,14 @@ export class ViewportOverlay {
         new THREE.LineSegments(
           new THREE.BufferGeometry().setFromPoints(oneWayPts),
           new THREE.LineBasicMaterial({ color: 0x26f7ff, transparent: true, opacity: 0.85, depthTest: false })
+        )
+      )
+    }
+    if (diagPts.length > 0) {
+      this.colliderGroup.add(
+        new THREE.LineSegments(
+          new THREE.BufferGeometry().setFromPoints(diagPts),
+          new THREE.LineBasicMaterial({ color: 0xff9f43, transparent: true, opacity: 0.9, depthTest: false })
         )
       )
     }
@@ -205,6 +232,13 @@ export class ViewportOverlay {
           )
         )
       }
+    }
+
+    // Selected tile outline
+    if (sel.kind === 'tile') {
+      this.gizmoGroup.add(
+        createRectOutline(sel.col * 16 + 8, tiledToWorldY(sel.row * 16 + 8), 16, 16, 9.4, 0xffd447)
+      )
     }
 
     // Selected prop outline

@@ -201,6 +201,28 @@ canvas {
   flex-shrink: 0;
 }
 
+.pane-resizer {
+  background: #231d33;
+  flex-shrink: 0;
+  transition: background 0.12s ease;
+  z-index: 5;
+}
+
+.pane-resizer.horizontal {
+  width: 5px;
+  cursor: col-resize;
+}
+
+.pane-resizer.vertical {
+  height: 5px;
+  cursor: row-resize;
+}
+
+.pane-resizer:hover,
+.pane-resizer.dragging {
+  background: #8c63e6;
+}
+
 /* Left Hierarchy & Layers */
 .panel-section-title {
   display: flex;
@@ -594,3 +616,47 @@ canvas {
 }
 .audio-row > span { flex: 1; font-weight: 600; }
 .audio-row.active { border-color: #3dffb3; }
+
+.collider-menu {
+  position: fixed;
+  z-index: 1000;
+  min-width: 175px;
+  background: #1b1726;
+  border: 1px solid #6b5699;
+  border-radius: 6px;
+  padding: 4px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.collider-menu-title {
+  font-size: 10px;
+  font-weight: 700;
+  color: #bba9de;
+  padding: 4px 6px;
+  border-bottom: 1px solid #2e2842;
+  margin-bottom: 2px;
+}
+
+.collider-menu-item {
+  background: transparent;
+  border: none;
+  color: #e6dcf7;
+  text-align: left;
+  padding: 5px 8px;
+  border-radius: 4px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.collider-menu-item:hover {
+  background: #332c4a;
+}
+
+.collider-menu-item.active {
+  background: #513885;
+  color: #ffffff;
+  font-weight: 600;
+}

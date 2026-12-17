@@ -1,7 +1,7 @@
 import { AMBIENT_TRACKS, SPRITE_SHEET_CATALOG } from '../engine/AssetManager'
 import { compileEntityScript } from '../engine/BehaviorRunner'
 import type { BehaviorPreset, EntityDef } from '../engine/LevelSchema'
-import type { EditorStore } from './EditorStore'
+import type { ColliderType, EditorStore } from './EditorStore'
 
 const PRESET_OPTIONS: { value: BehaviorPreset; label: string }[] = [
   { value: 'PatrolLedge', label: 'PatrolLedge (Crab)' },
@@ -28,7 +28,8 @@ export class InspectorPanel {
         kind === 'layers' ||
         kind === 'atmosphere' ||
         kind === 'entities' ||
-        kind === 'props'
+        kind === 'props' ||
+        kind === 'colliders'
       ) {
         this.render()
       }
@@ -66,6 +67,11 @@ export class InspectorPanel {
 
     if (sel.kind === 'player') {
       this.renderPlayerSpawnInspector()
+      return
+    }
+
+    if (sel.kind === 'tile') {
+      this.renderTileInspector(sel.col, sel.row, sel.gid, sel.layer)
       return
     }
 
@@ -147,6 +153,51 @@ export class InspectorPanel {
     input.onchange = () => onChange(input.checked)
     row.append(span, input)
     parent.appendChild(row)
+  }
+
+  private renderTileInspector(
+    col: number,
+    row: number,
+    gid: number,
+    layer: 'terrain' | 'walls'
+  ): void {
+    this.addHeader(`Tile (${col}, ${row})`, `Layer: ${layer} · GID: ${gid}`)
+
+    const infoSec = this.addSection('Tile Properties')
+    const colRow = document.createElement('label')
+    colRow.className = 'ins-field'
+    colRow.innerHTML = '<span>Collision Type</span>'
+    const select = document.createElement('select')
+
+    const options: { value: ColliderType; label: string }[] = [
+      { value: 'solid', label: 'Solid Box' },
+      { value: 'oneway', label: 'One-Way Platform' },
+      { value: 'diag-left', label: 'Diagonal Slope (/)' },
+      { value: 'diag-right', label: 'Diagonal Slope (\\)' },
+      { value: 'none', label: 'None (Decor)' },
+    ]
+    const currentType = this.store.getTileCollision(gid)
+    for (const optDef of options) {
+      const opt = document.createElement('option')
+      opt.value = optDef.value
+      opt.textContent = optDef.label
+      opt.selected = currentType === optDef.value
+      select.appendChild(opt)
+    }
+    select.disabled = gid <= 0 || gid >= 289
+    select.onchange = () => {
+      this.store.setTileCollision(gid, select.value as ColliderType)
+    }
+    colRow.appendChild(select)
+    infoSec.appendChild(colRow)
+
+    const note = document.createElement('div')
+    note.className = 'ins-sub'
+    note.textContent =
+      gid >= 289
+        ? 'Wall tiles (GID ≥ 289) are background decor.'
+        : 'Applies to all tiles sharing this GID in the tileset.'
+    infoSec.appendChild(note)
   }
 
   private renderLevelInspector(): void {
@@ -267,6 +318,31 @@ export class InspectorPanel {
         p.z = v
       }, true)
     })
+    this.addNumberField(sec, 'Rotation (deg)', prop.rotation ?? 0, 15, (v) => {
+      this.store.updateSelectedProp((p) => {
+        p.rotation = v
+      }, true)
+    })
+    this.addNumberField(sec, 'Scale X', prop.scaleX ?? 1, 0.1, (v) => {
+      this.store.updateSelectedProp((p) => {
+        p.scaleX = v
+      }, true)
+    })
+    this.addNumberField(sec, 'Scale Y', prop.scaleY ?? 1, 0.1, (v) => {
+      this.store.updateSelectedProp((p) => {
+        p.scaleY = v
+      }, true)
+    })
+    this.addCheckboxField(sec, 'Mirror X (Flip)', Boolean(prop.flipX), (v) => {
+      this.store.updateSelectedProp((p) => {
+        p.flipX = v
+      }, true)
+    })
+    this.addCheckboxField(sec, 'Mirror Y (Flip)', Boolean(prop.flipY), (v) => {
+      this.store.updateSelectedProp((p) => {
+        p.flipY = v
+      }, true)
+    })
 
     const actions = this.addSection('Actions')
     const btnRow = document.createElement('div')
@@ -306,6 +382,31 @@ export class InspectorPanel {
     this.addNumberField(xform, 'Z-Depth', ent.z, 0.1, (v) => {
       this.store.updateSelectedEntity((e) => {
         e.z = v
+      }, true)
+    })
+    this.addNumberField(xform, 'Rotation (deg)', ent.props.rotation ?? 0, 15, (v) => {
+      this.store.updateSelectedEntity((e) => {
+        e.props.rotation = v
+      }, true)
+    })
+    this.addNumberField(xform, 'Scale X', ent.props.scaleX ?? 1, 0.1, (v) => {
+      this.store.updateSelectedEntity((e) => {
+        e.props.scaleX = v
+      }, true)
+    })
+    this.addNumberField(xform, 'Scale Y', ent.props.scaleY ?? 1, 0.1, (v) => {
+      this.store.updateSelectedEntity((e) => {
+        e.props.scaleY = v
+      }, true)
+    })
+    this.addCheckboxField(xform, 'Mirror X (Flip)', Boolean(ent.props.flipX), (v) => {
+      this.store.updateSelectedEntity((e) => {
+        e.props.flipX = v
+      }, true)
+    })
+    this.addCheckboxField(xform, 'Mirror Y (Flip)', Boolean(ent.props.flipY), (v) => {
+      this.store.updateSelectedEntity((e) => {
+        e.props.flipY = v
       }, true)
     })
 

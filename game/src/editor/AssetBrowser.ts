@@ -27,7 +27,11 @@ export class AssetBrowser {
 
     this.render()
     this.store.subscribe((kind) => {
-      if (kind === 'tool' || kind === 'colliders' || kind === 'all') {
+      if (kind === 'tool' || kind === 'colliders' || kind === 'all' || kind === 'selection') {
+        if (kind === 'selection' && this.store.state.selection.kind === 'tile') {
+          this.activeTileset =
+            this.store.state.selection.layer === 'walls' ? 'walls' : 'tilesets'
+        }
         if (this.activeTab === 'tilesets' || this.activeTab === 'prefabs') {
           this.render()
         }
@@ -108,9 +112,17 @@ export class AssetBrowser {
     }
 
     const gid = this.store.state.selectedGid
-    const isSolid = this.store.state.level.solidGids.includes(gid)
-    const isOneWay = this.store.state.level.oneWayGids.includes(gid)
-    const colState = isSolid ? 'SOLID' : isOneWay ? 'ONE-WAY' : 'DECOR'
+    const colType = this.store.getTileCollision(gid)
+    const colState =
+      colType === 'solid'
+        ? 'SOLID'
+        : colType === 'oneway'
+          ? 'ONE-WAY'
+          : colType === 'diag-left'
+            ? 'SLOPE /'
+            : colType === 'diag-right'
+              ? 'SLOPE \\'
+              : 'DECOR'
 
     const info = document.createElement('div')
     info.className = 'palette-info'
@@ -148,6 +160,8 @@ export class AssetBrowser {
     // Draw grid + collision badges + selection box
     const solidSet = new Set(this.store.state.level.solidGids)
     const oneWaySet = new Set(this.store.state.level.oneWayGids)
+    const diagLeftSet = new Set(this.store.state.level.diagLeftGids ?? [])
+    const diagRightSet = new Set(this.store.state.level.diagRightGids ?? [])
     const tsScaled = 16 * scale
 
     for (let r = 0; r < rows; r++) {
@@ -164,6 +178,9 @@ export class AssetBrowser {
             ctx.fillRect(x + 2, y + 2, 5, 5)
           } else if (oneWaySet.has(tileGid)) {
             ctx.fillStyle = 'rgba(38,247,255,0.85)'
+            ctx.fillRect(x + 2, y + 2, 5, 5)
+          } else if (diagLeftSet.has(tileGid) || diagRightSet.has(tileGid)) {
+            ctx.fillStyle = 'rgba(255,159,67,0.9)'
             ctx.fillRect(x + 2, y + 2, 5, 5)
           }
         }

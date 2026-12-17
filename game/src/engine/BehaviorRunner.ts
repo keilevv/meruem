@@ -145,7 +145,10 @@ export class ConfigurableEntity implements Enemy {
     })
     this.mesh = new THREE.Mesh(geo, material)
     this.mesh.position.set(worldX, worldY + def.props.visualOffsetY, def.z)
-    this.mesh.scale.x = this.dir
+    this.mesh.rotation.z = THREE.MathUtils.degToRad(def.props.rotation ?? 0)
+    const fx = def.props.flipX ? -1 : 1
+    const fy = def.props.flipY ? -1 : 1
+    this.mesh.scale.set(this.dir * fx * (def.props.scaleX ?? 1), fy * (def.props.scaleY ?? 1), 1)
     scene.add(this.mesh)
 
     const animConfigs: Record<string, SheetAnimConfig> = {}
@@ -334,6 +337,9 @@ export class ConfigurableEntity implements Enemy {
 
     this.animator.update(dt)
     this.mesh.position.set(this.box.x, this.box.y + this.def.props.visualOffsetY, this.def.z)
+    const sx = (this.def.props.scaleX ?? 1) * (this.def.props.flipX ? -1 : 1)
+    const sy = (this.def.props.scaleY ?? 1) * (this.def.props.flipY ? -1 : 1)
+    this.mesh.scale.set(Math.sign(this.mesh.scale.x || 1) * sx, sy, 1)
   }
 
   /**
@@ -342,6 +348,12 @@ export class ConfigurableEntity implements Enemy {
   public syncEditPreview(dt: number): void {
     this.animator.update(dt)
     this.mesh.position.set(this.box.x, this.box.y + this.def.props.visualOffsetY, this.def.z)
+    this.mesh.rotation.z = THREE.MathUtils.degToRad(this.def.props.rotation ?? 0)
+    this.mesh.scale.set(
+      this.dir * (this.def.props.flipX ? -1 : 1) * (this.def.props.scaleX ?? 1),
+      (this.def.props.flipY ? -1 : 1) * (this.def.props.scaleY ?? 1),
+      1
+    )
   }
 
   public destroy(scene: THREE.Scene): void {

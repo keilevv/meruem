@@ -2,7 +2,7 @@ import { Engine } from '../engine/Engine'
 import type { LevelDocument } from '../engine/LevelSchema'
 import { tiledToWorldY } from '../engine/Tilemap'
 import { AssetBrowser } from './AssetBrowser'
-import { EditorStore, type EditorSelection, type EditorTool } from './EditorStore'
+import { EditorStore, type ColliderType, type EditorSelection, type EditorTool } from './EditorStore'
 import { InspectorPanel } from './InspectorPanel'
 import { LayerPanel } from './LayerPanel'
 import { ViewportOverlay } from './ViewportOverlay'
@@ -64,13 +64,95 @@ export class EditorApp {
     this.bottomPane = document.createElement('section')
     this.bottomPane.className = 'editor-pane bottom-pane'
 
-    centerCol.append(this.viewportEl, this.bottomPane)
+    const bottomResizer = this.createResizer('vertical', (dy) => {
+      const next = Math.max(120, Math.min(480, this.bottomPane.offsetHeight - dy))
+      this.bottomPane.style.height = `${next}px`
+      this.savePanelSizes()
+    })
+
+    centerCol.append(this.viewportEl, bottomResizer, this.bottomPane)
 
     this.rightPane = document.createElement('aside')
     this.rightPane.className = 'editor-pane right-pane'
 
-    workspace.append(this.leftPane, centerCol, this.rightPane)
+    const leftResizer = this.createResizer('horizontal', (dx) => {
+      const next = Math.max(160, Math.min(480, this.leftPane.offsetWidth + dx))
+      this.leftPane.style.width = `${next}px`
+      this.savePanelSizes()
+    })
+
+    const rightResizer = this.createResizer('horizontal', (dx) => {
+      const next = Math.max(220, Math.min(540, this.rightPane.offsetWidth - dx))
+      this.rightPane.style.width = `${next}px`
+      this.savePanelSizes()
+    })
+
+    workspace.append(this.leftPane, leftResizer, centerCol, rightResizer, this.rightPane)
     this.root.append(this.toolbarEl, workspace)
+    this.restorePanelSizes()
+  }
+
+  private createResizer(
+    orientation: 'horizontal' | 'vertical',
+    onDelta: (delta: number) => void
+  ): HTMLElement {
+    const handle = document.createElement('div')
+    handle.className = `pane-resizer ${orientation}`
+
+    handle.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return
+      e.preventDefault()
+      handle.classList.add('dragging')
+      document.body.style.cursor = orientation === 'horizontal' ? 'col-resize' : 'row-resize'
+      let lastPos = orientation === 'horizontal' ? e.clientX : e.clientY
+
+      const onMove = (ev: MouseEvent) => {
+        const cur = orientation === 'horizontal' ? ev.clientX : ev.clientY
+        const delta = cur - lastPos
+        lastPos = cur
+        if (delta !== 0) onDelta(delta)
+      }
+
+      const onUp = () => {
+        handle.classList.remove('dragging')
+        document.body.style.cursor = ''
+        window.removeEventListener('mousemove', onMove)
+        window.removeEventListener('mouseup', onUp)
+      }
+
+      window.addEventListener('mousemove', onMove)
+      window.addEventListener('mouseup', onUp)
+    })
+
+    return handle
+  }
+
+  private savePanelSizes(): void {
+    try {
+      localStorage.setItem(
+        'meruem_editor_panel_sizes_v1',
+        JSON.stringify({
+          left: this.leftPane.style.width,
+          right: this.rightPane.style.width,
+          bottom: this.bottomPane.style.height,
+        })
+      )
+    } catch {
+      // ignore
+    }
+  }
+
+  private restorePanelSizes(): void {
+    try {
+      const raw = localStorage.getItem('meruem_editor_panel_sizes_v1')
+      if (!raw) return
+      const parsed = JSON.parse(raw) as { left?: string; right?: string; bottom?: string }
+      if (parsed.left) this.leftPane.style.width = parsed.left
+      if (parsed.right) this.rightPane.style.width = parsed.right
+      if (parsed.bottom) this.bottomPane.style.height = parsed.bottom
+    } catch {
+      // ignore
+    }
   }
 
   public async start(): Promise<void> {
@@ -235,7 +317,9 @@ export class EditorApp {
         case 'colliders':
           this.engine.getTilemap().setCollisionSets(
             this.store.state.level.solidGids,
-            this.store.state.level.oneWayGids
+            this.store.state.level.oneWayGids,
+            this.store.state.level.diagLeftGids ?? [],
+            this.store.state.level.diagRightGids ?? []
           )
           break
         case 'props':
@@ -288,7 +372,64 @@ export class EditorApp {
       }
     }
 
+    // Tile check (terrain first, then walls)
+    const col = Math.floor(tiledX / 16)
+    const row = Math.floor(tiledY / 16)
+    if (col >= 0 && col < doc.meta.width && row >= 0 && row < doc.meta.height) {
+      const idx = row * doc.meta.width + col
+      const terrainGid = doc.tileLayers.terrain[idx]
+      if (terrainGid > 0) {
+        return { kind: 'tile', col, row, gid: terrainGid, layer: 'terrain' }
+      }
+      const wallGid = doc.tileLayers.walls[idx]
+      if (wallGid > 0) {
+        return { kind: 'tile', col, row, gid: wallGid, layer: 'walls' }
+      }
+    }
+
     return { kind: 'level' }
+  }
+
+  private showColliderMenu(clientX: number, clientY: number, gid: number): void {
+    document.querySelector('.collider-menu')?.remove()
+    const menu = document.createElement('div')
+    menu.className = 'collider-menu'
+    menu.style.left = `${clientX}px`
+    menu.style.top = `${clientY}px`
+
+    const title = document.createElement('div')
+    title.className = 'collider-menu-title'
+    title.textContent = `Tile GID ${gid} Collider`
+    menu.appendChild(title)
+
+    const current = this.store.getTileCollision(gid)
+    const items: { type: ColliderType; label: string }[] = [
+      { type: 'solid', label: '■ Solid Box' },
+      { type: 'oneway', label: '▬ One-Way Platform' },
+      { type: 'diag-left', label: '◢ Diagonal Slope (/)' },
+      { type: 'diag-right', label: '◣ Diagonal Slope (\\)' },
+      { type: 'none', label: '○ None (Decor)' },
+    ]
+
+    for (const item of items) {
+      const btn = document.createElement('button')
+      btn.className = `collider-menu-item ${current === item.type ? 'active' : ''}`
+      btn.textContent = item.label
+      btn.onclick = () => {
+        this.store.setTileCollision(gid, item.type)
+        menu.remove()
+      }
+      menu.appendChild(btn)
+    }
+
+    document.body.appendChild(menu)
+    const close = (ev: MouseEvent) => {
+      if (!menu.contains(ev.target as Node)) {
+        menu.remove()
+        window.removeEventListener('mousedown', close)
+      }
+    }
+    setTimeout(() => window.addEventListener('mousedown', close), 0)
   }
 
   private bindViewportEvents(): void {
@@ -299,6 +440,18 @@ export class EditorApp {
     canvas.addEventListener('mousedown', (e) => {
       if (this.store.state.mode === 'play') return
       this.lastMouse = { x: e.clientX, y: e.clientY }
+
+      // Right-click with Collider tool opens collider type picker
+      if (e.button === 2 && this.store.state.tool === 'collider') {
+        const pt = this.engine.screenToWorld(e.clientX, e.clientY)
+        const col = Math.floor(pt.tiledX / 16)
+        const row = Math.floor(pt.tiledY / 16)
+        const gid = this.engine.getTilemap().getGid(col, row)
+        if (gid > 0 && gid < 289) {
+          this.showColliderMenu(e.clientX, e.clientY, gid)
+        }
+        return
+      }
 
       // Pan with middle mouse, right mouse, or Space/Alt + left mouse
       if (e.button === 1 || e.button === 2 || (e.button === 0 && (this.spaceHeld || e.altKey))) {
@@ -342,6 +495,10 @@ export class EditorApp {
         this.store.addProp(this.store.state.selectedPropKey, snap(pt.tiledX), snap(pt.tiledY))
       } else if (tool === 'select') {
         const picked = this.pickObjectAt(pt.tiledX, pt.tiledY)
+        if (picked.kind === 'tile') {
+          this.store.setSelectedGid(picked.gid)
+          this.store.setTool('select')
+        }
         this.store.setSelection(picked)
         if (picked.kind === 'entity') {
           const ent = this.store.state.level.entities.find((x) => x.id === picked.id)

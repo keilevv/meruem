@@ -9,6 +9,8 @@ import {
 
 export type EditorTool = 'select' | 'paint' | 'erase' | 'rect' | 'entity' | 'prop' | 'collider'
 
+export type ColliderType = 'solid' | 'oneway' | 'diag-left' | 'diag-right' | 'none'
+
 export type EditorSelection =
   | { kind: 'none' }
   | { kind: 'level' }
@@ -16,6 +18,7 @@ export type EditorSelection =
   | { kind: 'layer'; id: LayerMeta['id'] }
   | { kind: 'entity'; id: string }
   | { kind: 'prop'; id: string }
+  | { kind: 'tile'; col: number; row: number; gid: number; layer: 'terrain' | 'walls' }
 
 export interface EditorState {
   level: LevelDocument
@@ -236,27 +239,45 @@ export class EditorStore {
     }
   }
 
-  public cycleTileCollision(gid: number): 'solid' | 'oneway' | 'none' {
+  public getTileCollision(gid: number): ColliderType {
     if (gid <= 0 || gid >= 289) return 'none'
+    if (this.state.level.solidGids.includes(gid)) return 'solid'
+    if (this.state.level.oneWayGids.includes(gid)) return 'oneway'
+    if (this.state.level.diagLeftGids?.includes(gid)) return 'diag-left'
+    if (this.state.level.diagRightGids?.includes(gid)) return 'diag-right'
+    return 'none'
+  }
+
+  public setTileCollision(gid: number, type: ColliderType): void {
+    if (gid <= 0 || gid >= 289) return
     this.pushUndo()
     const solid = new Set(this.state.level.solidGids)
     const oneway = new Set(this.state.level.oneWayGids)
+    const diagLeft = new Set(this.state.level.diagLeftGids ?? [])
+    const diagRight = new Set(this.state.level.diagRightGids ?? [])
 
-    let next: 'solid' | 'oneway' | 'none'
-    if (solid.has(gid)) {
-      solid.delete(gid)
-      oneway.add(gid)
-      next = 'oneway'
-    } else if (oneway.has(gid)) {
-      oneway.delete(gid)
-      next = 'none'
-    } else {
-      solid.add(gid)
-      next = 'solid'
-    }
+    solid.delete(gid)
+    oneway.delete(gid)
+    diagLeft.delete(gid)
+    diagRight.delete(gid)
+
+    if (type === 'solid') solid.add(gid)
+    else if (type === 'oneway') oneway.add(gid)
+    else if (type === 'diag-left') diagLeft.add(gid)
+    else if (type === 'diag-right') diagRight.add(gid)
+
     this.state.level.solidGids = [...solid]
     this.state.level.oneWayGids = [...oneway]
+    this.state.level.diagLeftGids = [...diagLeft]
+    this.state.level.diagRightGids = [...diagRight]
     this.emit('colliders')
+  }
+
+  public cycleTileCollision(gid: number): ColliderType {
+    const order: ColliderType[] = ['solid', 'oneway', 'diag-left', 'diag-right', 'none']
+    const cur = this.getTileCollision(gid)
+    const next = order[(order.indexOf(cur) + 1) % order.length]
+    this.setTileCollision(gid, next)
     return next
   }
 

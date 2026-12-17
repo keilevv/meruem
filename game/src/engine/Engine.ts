@@ -291,6 +291,10 @@ export class Engine {
         })
       )
       mesh.position.set(p.x + prop.width / 2, tiledToWorldY(p.y + prop.height / 2), p.z)
+      mesh.rotation.z = THREE.MathUtils.degToRad(p.rotation ?? 0)
+      const sx = (p.scaleX ?? 1) * (p.flipX ? -1 : 1)
+      const sy = (p.scaleY ?? 1) * (p.flipY ? -1 : 1)
+      mesh.scale.set(sx, sy, 1)
       this.propsGroup.add(mesh)
     }
   }
