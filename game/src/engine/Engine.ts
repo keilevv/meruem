@@ -1,6 +1,11 @@
 import * as THREE from 'three'
-import { loadAllAssets, type GameAssets } from './AssetManager'
-import { TilemapWorld, tiledToWorldY, type TiledMapJson } from './Tilemap'
+import {
+  getSpriteSheet,
+  loadAllAssets,
+  loadImportedSpriteSheet,
+  type GameAssets,
+} from './AssetManager'
+import { TilemapWorld, tiledToWorldY, WORLD_VISIBLE_HEIGHT, type TiledMapJson } from './Tilemap'
 import {
   ImpactFx,
   OneShotFx,
@@ -12,8 +17,10 @@ import {
   cloneLevelDocument,
   createDefaultLevelFromTiled,
   type LevelDocument,
+  type PropDef,
 } from './LevelSchema'
 import { ConfigurableEntity } from './BehaviorRunner'
+import { findAnimationTransition, SheetAnimator, type SheetAnimConfig } from './Animator'
 
 export type EngineMode = 'edit' | 'play'
 
@@ -44,10 +51,21 @@ export class Engine {
   private readonly keys: Record<string, boolean> = {}
 
   private assets!: GameAssets
+  private readonly importedAssetSources = new Map<string, string>()
   private levelDoc!: LevelDocument
   private tilemap!: TilemapWorld
   private player!: Player
   private runtimeEntities: ConfigurableEntity[] = []
+  private animatedProps: Array<{
+    animator: SheetAnimator
+    def: PropDef
+    state: string
+    elapsed: number
+    stateTime: number
+    doorOpeningState: string | null
+    doorBounds: { x: number; y: number; hw: number; hh: number } | null
+    opened: boolean
+  }> = []
   private projectiles: Projectile[] = []
   private fxList: (OneShotFx | ImpactFx)[] = []
 
@@ -126,6 +144,7 @@ export class Engine {
       }
     }
 
+    await this.prepareImportedAssets(this.levelDoc)
     this.setupParallaxLayers()
     this.loadLevelDoc(this.levelDoc, false)
 
@@ -162,7 +181,13 @@ export class Engine {
   }
 
   public setViewHeight(vh: number): void {
-    this.viewHeight = THREE.MathUtils.clamp(vh, 96, 560)
+    const { halfW, halfH } = this.getViewHalfSize()
+    const aspect = halfW / halfH
+    const maxViewHeight =
+      this.mode === 'edit'
+        ? Math.max(560, this.tilemap.worldHeight + 32, this.tilemap.worldWidth / aspect + 32)
+        : 560
+    this.viewHeight = THREE.MathUtils.clamp(vh, 96, maxViewHeight)
     this.overviewMode = this.viewHeight >= 340
     this.updateCameraBounds()
   }
@@ -175,6 +200,18 @@ export class Engine {
   public focusCameraOn(tiledX: number, tiledY: number): void {
     this.camera.position.x = tiledX
     this.camera.position.y = tiledToWorldY(tiledY)
+  }
+
+  public frameScene(): void {
+    const { halfW, halfH } = this.getViewHalfSize()
+    const aspect = halfW / halfH
+    const requiredHeight = Math.max(
+      this.tilemap.worldHeight,
+      this.tilemap.worldWidth / aspect
+    ) + 32
+    this.setViewHeight(requiredHeight)
+    this.camera.position.x = this.tilemap.worldWidth / 2
+    this.camera.position.y = this.tilemap.worldBottom + this.tilemap.worldHeight / 2
   }
 
   public onFrame(cb: (dt: number) => void): () => void {
@@ -202,6 +239,7 @@ export class Engine {
   public setMode(nextMode: EngineMode): void {
     if (this.mode === nextMode) return
     this.mode = nextMode
+    if (nextMode === 'play' && this.viewHeight > 560) this.setViewHeight(560)
     this.overlayGroup.visible = nextMode === 'edit'
     this.stopChargeHum()
     this.clearProjectilesAndFx()
@@ -241,6 +279,54 @@ export class Engine {
     }
   }
 
+  public async loadLevelDocWithAssets(doc: LevelDocument, preserveCamera = true): Promise<void> {
+    const normalized = cloneLevelDocument(doc)
+    await this.prepareImportedAssets(normalized)
+    const activeKeys = new Set(normalized.importedAssets.map((asset) => asset.key))
+    for (const key of Object.keys(this.assets.customSheets)) {
+      if (activeKeys.has(key)) continue
+      this.assets.customSheets[key].texture.dispose()
+      delete this.assets.customSheets[key]
+      delete this.assets.props[key]
+      this.importedAssetSources.delete(key)
+    }
+    this.loadLevelDoc(normalized, preserveCamera)
+  }
+
+  public async loadImportedAsset(asset: LevelDocument['importedAssets'][number]): Promise<void> {
+    if (
+      !this.assets.customSheets[asset.key] &&
+      (asset.key in this.assets.props || asset.key in this.assets.sheets)
+    ) {
+      throw new Error(`Imported asset key "${asset.key}" conflicts with a built-in asset.`)
+    }
+    const sheet = await loadImportedSpriteSheet(asset)
+    const previous = this.assets.customSheets[asset.key]
+    if (previous) previous.texture.dispose()
+    this.assets.customSheets[asset.key] = sheet
+    this.importedAssetSources.set(asset.key, asset.dataUrl)
+    this.assets.props[asset.key] = {
+      texture: sheet.texture,
+      width: sheet.frameWidth,
+      height: sheet.frameHeight,
+    }
+  }
+
+  public async prepareImportedAssets(doc: LevelDocument): Promise<void> {
+    const seen = new Set<string>()
+    for (const asset of doc.importedAssets ?? []) {
+      if (!asset.key || seen.has(asset.key)) {
+        throw new Error(`Imported asset keys must be present and unique (duplicate: "${asset.key}").`)
+      }
+      seen.add(asset.key)
+    }
+    await Promise.all(
+      (doc.importedAssets ?? [])
+        .filter((asset) => this.importedAssetSources.get(asset.key) !== asset.dataUrl)
+        .map((asset) => this.loadImportedAsset(asset))
+    )
+  }
+
   public rebuildTileLayer(layer: 'terrain' | 'walls', doc: LevelDocument): void {
     this.levelDoc.tileLayers[layer] = [...doc.tileLayers[layer]]
     this.levelDoc.solidGids = [...doc.solidGids]
@@ -273,6 +359,8 @@ export class Engine {
 
   public rebuildProps(doc: LevelDocument): void {
     this.levelDoc.props = cloneLevelDocument(doc).props
+    for (const prop of this.animatedProps) prop.animator.dispose()
+    this.animatedProps = []
     while (this.propsGroup.children.length > 0) {
       const child = this.propsGroup.children[0] as THREE.Mesh
       this.propsGroup.remove(child)
@@ -296,12 +384,65 @@ export class Engine {
       const sy = (p.scaleY ?? 1) * (p.flipY ? -1 : 1)
       mesh.scale.set(sx, sy, 1)
       this.propsGroup.add(mesh)
+
+      const stateConfigs: Record<string, SheetAnimConfig> = {}
+      for (const [stateName, state] of Object.entries(p.animator.states)) {
+        const sheet = getSpriteSheet(this.assets, state.sheetKey)
+        if (!sheet) {
+          throw new Error(`Unknown sprite sheet "${state.sheetKey}" in prop state "${stateName}".`)
+        }
+        stateConfigs[stateName] = {
+          sheet,
+          fps: state.fps,
+          loop: state.loop,
+          startFrame: state.startFrame,
+          frameCount: state.frameCount,
+        }
+      }
+      const isDoor = p.propKey.startsWith('gate-')
+      let doorOpeningState: string | null = null
+      let doorBounds: { x: number; y: number; hw: number; hh: number } | null = null
+      if (isDoor) {
+        doorOpeningState = '__door-opening'
+        while (stateConfigs[doorOpeningState]) doorOpeningState += '_'
+        stateConfigs[doorOpeningState] = {
+          sheet: this.assets.sheets.gateOpen,
+          fps: 8,
+          loop: false,
+        }
+        const width = prop.width * Math.abs(sx)
+        const height = prop.height * Math.abs(sy)
+        const rotation = THREE.MathUtils.degToRad(p.rotation ?? 0)
+        doorBounds = {
+          x: p.x + prop.width / 2,
+          y: tiledToWorldY(p.y + prop.height / 2),
+          hw: (Math.abs(Math.cos(rotation)) * width + Math.abs(Math.sin(rotation)) * height) / 2,
+          hh: (Math.abs(Math.sin(rotation)) * width + Math.abs(Math.cos(rotation)) * height) / 2,
+        }
+      }
+      const initial = stateConfigs[p.animator.initial]
+        ? p.animator.initial
+        : Object.keys(stateConfigs)[0]
+      if (!initial) throw new Error(`Prop "${p.name}" must have at least one animation state.`)
+      const animator = new SheetAnimator(mesh.material as THREE.MeshBasicMaterial, stateConfigs, initial)
+      this.animatedProps.push({
+        animator,
+        def: p,
+        state: initial,
+        elapsed: 0,
+        stateTime: 0,
+        doorOpeningState,
+        doorBounds,
+        opened: false,
+      })
     }
   }
 
   public rebuildEntities(doc: LevelDocument): void {
-    this.levelDoc.entities = cloneLevelDocument(doc).entities
-    this.levelDoc.playerSpawn = { ...doc.playerSpawn }
+    const normalized = cloneLevelDocument(doc)
+    this.levelDoc.entities = normalized.entities
+    this.levelDoc.playerSpawn = { ...normalized.playerSpawn }
+    this.levelDoc.playerAnimator = normalized.playerAnimator
 
     for (const ent of this.runtimeEntities) {
       ent.destroy(this.foregroundScene)
@@ -323,7 +464,23 @@ export class Engine {
     }
     const tileX = this.levelDoc.playerSpawn.x / 16
     const tileY = this.levelDoc.playerSpawn.y / 16
-    this.player = new Player(tileX, tileY, this.assets, this.foregroundScene)
+    this.player = new Player(
+      tileX,
+      tileY,
+      this.assets,
+      this.foregroundScene,
+      this.levelDoc.playerAnimator
+    )
+    this.player.mesh.visible = this.levelDoc.layers.find((layer) => layer.id === 'entities')?.visible ?? true
+  }
+
+  public setPlayerSpawn(x: number, y: number): void {
+    this.levelDoc.playerSpawn = { x, y }
+  }
+
+  public updatePlayerAnimator(animator: LevelDocument['playerAnimator']): void {
+    this.levelDoc.playerAnimator = JSON.parse(JSON.stringify(animator)) as LevelDocument['playerAnimator']
+    this.resetPlayer()
   }
 
   public applyLayerSettings(doc: LevelDocument): void {
@@ -491,7 +648,7 @@ export class Engine {
     if (!this.hud) return
     this.hud.innerHTML =
       `<span><b>MERUEM</b> | Items: ${this.itemsCollected}/${this.totalItems} | Enemies: ${this.enemiesDefeated}/${this.totalEnemies}</span>` +
-      `<span>Move: Arrows/WASD &nbsp; Jump: Space/C &nbsp; Shoot: Z/X &nbsp; Duck: Down &nbsp; Overview: O &nbsp; Mute: M</span>`
+      `<span>Move: Left/Right or A/D &nbsp; Jump: Space/C/W &nbsp; Shoot: Z/X &nbsp; Aim: Up/Down + Shoot &nbsp; Duck: Down/S &nbsp; Overview: O &nbsp; Mute: M</span>`
   }
 
   private async initShootAudio(): Promise<void> {
@@ -752,6 +909,7 @@ export class Engine {
 
     const dt = Math.min((now - this.lastTime) / 1000, 0.05)
     this.lastTime = now
+    this.updateAnimatedProps(dt)
 
     if (this.mode === 'play') {
       this.stepGameplay(dt)
@@ -798,22 +956,46 @@ export class Engine {
     this.renderer.render(this.foregroundScene, this.camera)
   }
 
+  private updateAnimatedProps(dt: number): void {
+    for (const prop of this.animatedProps) {
+      if (prop.opened) {
+        prop.animator.update(dt)
+        continue
+      }
+      prop.elapsed += dt
+      prop.stateTime += dt
+      const nextState = findAnimationTransition(
+        prop.state,
+        prop.def.animator.transitions,
+        { elapsed: prop.elapsed, stateTime: prop.stateTime }
+      )
+      if (nextState !== prop.state && prop.def.animator.states[nextState]) {
+        prop.state = nextState
+        prop.stateTime = 0
+        prop.animator.play(nextState)
+      }
+      prop.animator.update(dt)
+    }
+  }
+
   private stepGameplay(dt: number): void {
     const input = {
       left: Boolean(this.keys['ArrowLeft'] || this.keys['KeyA']),
       right: Boolean(this.keys['ArrowRight'] || this.keys['KeyD']),
       down: Boolean(this.keys['ArrowDown'] || this.keys['KeyS']),
-      jump: Boolean(this.keys['Space'] || this.keys['KeyC'] || this.keys['KeyW'] || this.keys['ArrowUp']),
+      jump: Boolean(this.keys['Space'] || this.keys['KeyC'] || this.keys['KeyW']),
       shoot: Boolean(this.keys['KeyZ'] || this.keys['KeyX'] || this.keys['KeyJ']),
+      aimUp: Boolean(this.keys['ArrowUp']),
+      aimDown: Boolean(this.keys['ArrowDown']),
     }
 
-    this.player.update(dt, input, this.tilemap, (sx, sy, dir, ducking, tier) => {
+    this.player.update(dt, input, this.tilemap, (sx, sy, dir, ducking, tier, aimAngle) => {
       this.playShootSound(tier)
       if (tier === 2) {
         this.lightningIntensity = 0.85
       }
       this.projectiles.push(
-        new Projectile(sx, sy, dir, ducking, tier, this.assets, this.foregroundScene)
+        new Projectile(sx, sy, dir, ducking, tier, aimAngle, this.assets, this.foregroundScene)
       )
     })
 
@@ -823,6 +1005,22 @@ export class Engine {
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const p = this.projectiles[i]
       const stillInAir = p.update(dt, this.tilemap)
+      const door = this.animatedProps.find(
+        (prop) => !prop.opened && prop.doorOpeningState && prop.doorBounds &&
+          aabbOverlap(p.box, prop.doorBounds)
+      )
+      if (door && door.doorOpeningState) {
+        door.opened = true
+        door.state = door.doorOpeningState
+        door.stateTime = 0
+        door.animator.play(door.doorOpeningState)
+        this.playImpactSound(p.tier)
+        this.fxList.push(new ImpactFx(p.box.x, p.box.y, p.tier, this.assets, this.foregroundScene))
+        this.lightningIntensity = Math.max(this.lightningIntensity, 0.35)
+        p.destroy(this.foregroundScene)
+        this.projectiles.splice(i, 1)
+        continue
+      }
       if (!stillInAir) {
         this.playImpactSound(p.tier)
         this.fxList.push(
@@ -843,6 +1041,7 @@ export class Engine {
           p.destroy(this.foregroundScene)
           this.projectiles.splice(i, 1)
 
+          ent.hitByProjectile?.(p.tier, p.directionX, p.directionY)
           ent.health -= p.damage
           if (ent.health <= 0) {
             this.fxList.push(
@@ -900,9 +1099,13 @@ export class Engine {
     }
 
     if (halfH * 2 >= this.tilemap.worldHeight) {
-      targetY = this.tilemap.worldHeight / 2
+      targetY = this.tilemap.worldBottom + this.tilemap.worldHeight / 2
     } else {
-      targetY = THREE.MathUtils.clamp(targetY, halfH, this.tilemap.worldHeight - halfH)
+      targetY = THREE.MathUtils.clamp(
+        targetY,
+        this.tilemap.worldBottom + halfH,
+        WORLD_VISIBLE_HEIGHT - halfH
+      )
     }
 
     const lerpFactor = 1 - Math.exp(-10 * dt)

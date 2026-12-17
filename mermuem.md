@@ -86,7 +86,7 @@ A web-based 2.5D metroidvania game built with **Three.js**, hosted on Vercel. Th
 - Easy iteration: push to git → Vercel auto-deploys
 
 ## Technical Decisions
-- **No external physics engine** (cannon-es/ammo.js) initially → manual velocity/raycast
+- **Physics**: Keep the platformer's tilemap/AABB collision and velocity integration custom; use explicit impulse, gravity, and drag for Ophanim projectile knockback. Do not add a rigid-body dependency for a single enemy. Revisit cannon-es if gameplay grows to require general rigid-body interactions or complex dynamic contacts.
 - **Single-player only** → no WebSockets/WebRTC complexity
 - **Three.js over Phaser** → full WebGL control, shaders, post-processing potential
 - **Vite build tool** → fast HMR, modern ES modules, optimal production build
@@ -185,6 +185,7 @@ A single JSON format (extending Tiled's layer layout) drives both the Editor and
      - `PeriodicHopper` (Jumper): timed jump toward/away from player with idle ground phase
      - `SineHover` (Octopus): sinusoidal float with configurable amplitude, frequency, and player-facing
      - `GuardAggro`: idle until `distanceToPlayer < range`, then chase or fire projectile
+     - `ErraticHover` (Ophanim): pursues nearby players, bounces off hard terrain, is knocked back by projectile tiers, and uses frequent telegraphed parabolic rams; low health triggers faster rage movement and multidirectional spinning.
   2. **Sandboxed Browser Script Hooks (Optional Custom Logic)**:
      - Entities can attach an optional JS snippet (`onSpawn(ctx)`, `onUpdate(ctx, dt)`, `onHit(ctx, dmg)`) edited in an inline code panel (e.g., CodeMirror/Monaco).
      - Scripts receive a safe, typed `EntityContext` (`ctx.pos`, `ctx.vel`, `ctx.onFloor`, `ctx.playerPos`, `ctx.move(vx, vy)`, `ctx.playAnim(name)`, `ctx.raycast(dx, dy)`, `ctx.spawnFx(id)`, `ctx.playSfx(name)`) and are validated before entering Play Mode.

@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import type { GameAssets } from '../engine/AssetManager'
 import { tiledToWorldY, WORLD_VISIBLE_HEIGHT } from '../engine/Tilemap'
-import type { EditorStore } from './EditorStore'
+import type { EditorSelection, EditorStore } from './EditorStore'
 
 function createRectOutline(
   cx: number,
@@ -38,6 +38,7 @@ export class ViewportOverlay {
   private readonly gridGroup = new THREE.Group()
   private readonly colliderGroup = new THREE.Group()
   private readonly gizmoGroup = new THREE.Group()
+  private readonly selectionGroup = new THREE.Group()
   private readonly hoverCursor: THREE.LineLoop
 
   constructor(group: THREE.Group, store: EditorStore, assets: GameAssets) {
@@ -48,28 +49,38 @@ export class ViewportOverlay {
     this.group.add(this.gridGroup)
     this.group.add(this.colliderGroup)
     this.group.add(this.gizmoGroup)
+    this.group.add(this.selectionGroup)
 
     this.hoverCursor = createRectOutline(0, 0, 16, 16, 9.5, 0xffd447)
     this.hoverCursor.visible = false
     this.group.add(this.hoverCursor)
 
-    this.buildGrid()
     this.rebuildAll()
 
     this.store.subscribe((kind) => {
       if (kind === 'overlay') {
         this.syncVisibilityAndHover()
-      } else if (kind === 'tiles-terrain' || kind === 'colliders' || kind === 'all') {
+      } else if (kind === 'room-size' || kind === 'all') {
+        this.rebuildAll()
+      } else if (kind === 'tiles-terrain' || kind === 'colliders') {
         this.rebuildColliders()
         this.rebuildGizmos()
         this.syncVisibilityAndHover()
-      } else if (kind === 'entities' || kind === 'props' || kind === 'selection') {
+      } else if (
+        kind === 'tool' ||
+        kind === 'entities' ||
+        kind === 'props' ||
+        kind === 'player-spawn' ||
+        kind === 'selection'
+      ) {
         this.rebuildGizmos()
+        this.syncVisibilityAndHover()
       }
     })
   }
 
   private buildGrid(): void {
+    this.clearGroup(this.gridGroup)
     const { width, height, tileSize } = this.store.state.level.meta
     const worldW = width * tileSize
     const worldTop = WORLD_VISIBLE_HEIGHT
@@ -108,9 +119,32 @@ export class ViewportOverlay {
   }
 
   public rebuildAll(): void {
+    this.buildGrid()
     this.rebuildColliders()
     this.rebuildGizmos()
     this.syncVisibilityAndHover()
+  }
+
+  public showSelectionRect(startX: number, startY: number, endX: number, endY: number): void {
+    this.clearGroup(this.selectionGroup)
+    const minX = Math.min(startX, endX)
+    const maxX = Math.max(startX, endX)
+    const minY = Math.min(startY, endY)
+    const maxY = Math.max(startY, endY)
+    this.selectionGroup.add(
+      createRectOutline(
+        (minX + maxX) / 2,
+        tiledToWorldY((minY + maxY) / 2),
+        Math.max(1, maxX - minX),
+        Math.max(1, maxY - minY),
+        9.7,
+        0x7eeeff
+      )
+    )
+  }
+
+  public clearSelectionRect(): void {
+    this.clearGroup(this.selectionGroup)
   }
 
   private rebuildColliders(): void {
@@ -200,12 +234,22 @@ export class ViewportOverlay {
   private rebuildGizmos(): void {
     this.clearGroup(this.gizmoGroup)
     const doc = this.store.state.level
-    const sel = this.store.state.selection
+    const selectedItems = this.store.state.multiSelection
+    const selectedEntityIds = new Set(
+      selectedItems
+        .filter((item): item is Extract<EditorSelection, { kind: 'entity' }> => item.kind === 'entity')
+        .map((item) => item.id)
+    )
+    const selectedPropIds = new Set(
+      selectedItems
+        .filter((item): item is Extract<EditorSelection, { kind: 'prop' }> => item.kind === 'prop')
+        .map((item) => item.id)
+    )
 
     // Player spawn gizmo
     const px = doc.playerSpawn.x
     const py = tiledToWorldY(doc.playerSpawn.y)
-    const playerSelected = sel.kind === 'player'
+    const playerSelected = selectedItems.some((item) => item.kind === 'player')
     this.gizmoGroup.add(
       createRectOutline(px, py, 14, 40, 9.3, playerSelected ? 0xffd447 : 0x3dffb3)
     )
@@ -214,10 +258,25 @@ export class ViewportOverlay {
     for (const ent of doc.entities) {
       const ex = ent.x
       const ey = tiledToWorldY(ent.y)
-      const isSelected = sel.kind === 'entity' && sel.id === ent.id
-      const color = isSelected ? 0xffd447 : ent.prefab === 'PowerUp' ? 0x26f7ff : 0xff5277
+      const isSelected = selectedEntityIds.has(ent.id)
+      const color = isSelected
+        ? 0xffd447
+        : ent.prefab === 'PowerUp'
+          ? 0x26f7ff
+          : ent.prefab === 'Ophanim'
+            ? 0xe7a2ff
+            : 0xff5277
 
-      this.gizmoGroup.add(createRectOutline(ex, ey, ent.props.hw * 2, ent.props.hh * 2, 9.2, color))
+      const colliderScaleX = ent.prefab === 'Ophanim' ? Math.abs(ent.props.scaleX ?? 1) : 1
+      const colliderScaleY = ent.prefab === 'Ophanim' ? Math.abs(ent.props.scaleY ?? 1) : 1
+      this.gizmoGroup.add(createRectOutline(
+        ex,
+        ey,
+        ent.props.hw * colliderScaleX * 2,
+        ent.props.hh * colliderScaleY * 2,
+        9.2,
+        color
+      ))
 
       if (ent.behavior.preset === 'SineHover') {
         const amp = Number(ent.behavior.params.amplitude ?? 25)
@@ -234,17 +293,41 @@ export class ViewportOverlay {
       }
     }
 
-    // Selected tile outline
-    if (sel.kind === 'tile') {
+    // Selected tile outlines are batched to keep large marquee selections lightweight.
+    const { tileSize } = doc.meta
+    const selectedTiles = selectedItems.filter(
+      (item): item is Extract<EditorSelection, { kind: 'tile' }> => item.kind === 'tile'
+    )
+    if (selectedTiles.length) {
+      const positions = new Float32Array(selectedTiles.length * 24)
+      let offset = 0
+      for (const tile of selectedTiles) {
+        const x0 = tile.col * tileSize
+        const x1 = x0 + tileSize
+        const yTop = tiledToWorldY(tile.row * tileSize)
+        const yBottom = tiledToWorldY((tile.row + 1) * tileSize)
+        const edges = [
+          x0, yBottom, 9.4, x1, yBottom, 9.4,
+          x1, yBottom, 9.4, x1, yTop, 9.4,
+          x1, yTop, 9.4, x0, yTop, 9.4,
+          x0, yTop, 9.4, x0, yBottom, 9.4,
+        ]
+        positions.set(edges, offset)
+        offset += edges.length
+      }
+      const geometry = new THREE.BufferGeometry()
+      geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3))
       this.gizmoGroup.add(
-        createRectOutline(sel.col * 16 + 8, tiledToWorldY(sel.row * 16 + 8), 16, 16, 9.4, 0xffd447)
+        new THREE.LineSegments(
+          geometry,
+          new THREE.LineBasicMaterial({ color: 0xffd447, depthTest: false })
+        )
       )
     }
 
     // Selected prop outline
     for (const p of doc.props) {
-      const isSelected = sel.kind === 'prop' && sel.id === p.id
-      if (!isSelected) continue
+      if (!selectedPropIds.has(p.id)) continue
       const asset = this.assets.props[p.propKey]
       const w = asset?.width ?? 32
       const h = asset?.height ?? 32
@@ -264,12 +347,18 @@ export class ViewportOverlay {
       hover &&
       (tool === 'paint' || tool === 'erase' || tool === 'rect' || tool === 'collider')
     ) {
+      const { width, height } =
+        tool === 'paint'
+          ? this.store.state.selectedTilePattern
+          : { width: 1, height: 1 }
+      const { tileSize } = this.store.state.level.meta
       this.hoverCursor.visible = true
       this.hoverCursor.position.set(
-        hover.col * 16 + 8,
-        tiledToWorldY(hover.row * 16 + 8),
+        hover.col * tileSize + (width * tileSize) / 2,
+        tiledToWorldY(hover.row * tileSize + (height * tileSize) / 2),
         9.5
       )
+      this.hoverCursor.scale.set(width, height, 1)
     } else {
       this.hoverCursor.visible = false
     }

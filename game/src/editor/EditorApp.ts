@@ -6,6 +6,7 @@ import { EditorStore, type ColliderType, type EditorSelection, type EditorTool }
 import { InspectorPanel } from './InspectorPanel'
 import { LayerPanel } from './LayerPanel'
 import { ViewportOverlay } from './ViewportOverlay'
+import { discardPlaySession, storePlaySession } from '../playSession'
 
 export class EditorApp {
   private readonly root: HTMLElement
@@ -18,13 +19,27 @@ export class EditorApp {
   private leftPane!: HTMLElement
   private rightPane!: HTMLElement
   private bottomPane!: HTMLElement
+  private leftResizer!: HTMLElement
+  private rightResizer!: HTMLElement
+  private bottomResizer!: HTMLElement
   private statusEl!: HTMLElement
+
+  private collapsedPanels = { left: false, right: false, bottom: false }
 
   private isPanning = false
   private isDraggingObj = false
+  private isDraggingGroup = false
+  private isMarqueeSelecting = false
   private isPainting = false
+  private paintStrokeOrigin: { col: number; row: number } | null = null
+  private lastPaintTile: { col: number; row: number } | null = null
   private rectStartTile: { col: number; row: number } | null = null
   private dragOffset = { x: 0, y: 0 }
+  private marqueeStart: { x: number; y: number } | null = null
+  private marqueePendingSelection: EditorSelection | null = null
+  private dragOriginWorld = { x: 0, y: 0 }
+  private lastGroupOffset = { x: 0, y: 0 }
+  private lastGroupTileOffset = { col: 0, row: 0 }
   private lastMouse = { x: 0, y: 0 }
   private spaceHeld = false
 
@@ -64,30 +79,30 @@ export class EditorApp {
     this.bottomPane = document.createElement('section')
     this.bottomPane.className = 'editor-pane bottom-pane'
 
-    const bottomResizer = this.createResizer('vertical', (dy) => {
+    this.bottomResizer = this.createResizer('vertical', (dy) => {
       const next = Math.max(120, Math.min(480, this.bottomPane.offsetHeight - dy))
       this.bottomPane.style.height = `${next}px`
       this.savePanelSizes()
     })
 
-    centerCol.append(this.viewportEl, bottomResizer, this.bottomPane)
+    centerCol.append(this.viewportEl, this.bottomResizer, this.bottomPane)
 
     this.rightPane = document.createElement('aside')
     this.rightPane.className = 'editor-pane right-pane'
 
-    const leftResizer = this.createResizer('horizontal', (dx) => {
+    this.leftResizer = this.createResizer('horizontal', (dx) => {
       const next = Math.max(160, Math.min(480, this.leftPane.offsetWidth + dx))
       this.leftPane.style.width = `${next}px`
       this.savePanelSizes()
     })
 
-    const rightResizer = this.createResizer('horizontal', (dx) => {
+    this.rightResizer = this.createResizer('horizontal', (dx) => {
       const next = Math.max(220, Math.min(540, this.rightPane.offsetWidth - dx))
       this.rightPane.style.width = `${next}px`
       this.savePanelSizes()
     })
 
-    workspace.append(this.leftPane, leftResizer, centerCol, rightResizer, this.rightPane)
+    workspace.append(this.leftPane, this.leftResizer, centerCol, this.rightResizer, this.rightPane)
     this.root.append(this.toolbarEl, workspace)
     this.restorePanelSizes()
   }
@@ -135,6 +150,7 @@ export class EditorApp {
           left: this.leftPane.style.width,
           right: this.rightPane.style.width,
           bottom: this.bottomPane.style.height,
+          collapsedPanels: this.collapsedPanels,
         })
       )
     } catch {
@@ -146,13 +162,40 @@ export class EditorApp {
     try {
       const raw = localStorage.getItem('meruem_editor_panel_sizes_v1')
       if (!raw) return
-      const parsed = JSON.parse(raw) as { left?: string; right?: string; bottom?: string }
+      const parsed = JSON.parse(raw) as {
+        left?: string
+        right?: string
+        bottom?: string
+        collapsedPanels?: { left?: boolean; right?: boolean; bottom?: boolean }
+      }
       if (parsed.left) this.leftPane.style.width = parsed.left
       if (parsed.right) this.rightPane.style.width = parsed.right
       if (parsed.bottom) this.bottomPane.style.height = parsed.bottom
+      this.collapsedPanels = {
+        left: parsed.collapsedPanels?.left ?? false,
+        right: parsed.collapsedPanels?.right ?? false,
+        bottom: parsed.collapsedPanels?.bottom ?? false,
+      }
+      this.syncPanelVisibility()
     } catch {
       // ignore
     }
+  }
+
+  private togglePanel(panel: keyof typeof this.collapsedPanels): void {
+    this.collapsedPanels[panel] = !this.collapsedPanels[panel]
+    this.syncPanelVisibility()
+    this.savePanelSizes()
+    this.renderToolbar()
+  }
+
+  private syncPanelVisibility(): void {
+    this.leftPane.hidden = this.collapsedPanels.left
+    this.leftResizer.hidden = this.collapsedPanels.left
+    this.rightPane.hidden = this.collapsedPanels.right
+    this.rightResizer.hidden = this.collapsedPanels.right
+    this.bottomPane.hidden = this.collapsedPanels.bottom
+    this.bottomResizer.hidden = this.collapsedPanels.bottom
   }
 
   public async start(): Promise<void> {
@@ -160,7 +203,7 @@ export class EditorApp {
 
     this.store = new EditorStore(this.engine.getLevelDoc())
     // Hydrate engine with autosaved level if present
-    this.engine.loadLevelDoc(this.store.state.level, false)
+    await this.engine.loadLevelDocWithAssets(this.store.state.level, false)
 
     this.overlay = new ViewportOverlay(
       this.engine.overlayGroup,
@@ -171,10 +214,14 @@ export class EditorApp {
 
     new LayerPanel(this.leftPane, this.store, this.engine)
     new InspectorPanel(this.rightPane, this.store)
-    new AssetBrowser(this.bottomPane, this.store, this.engine.getAssets())
+    new AssetBrowser(this.bottomPane, this.store, this.engine.getAssets(), async (asset) => {
+      await this.engine.loadImportedAsset(asset)
+      this.store.addImportedAsset(asset)
+    })
 
     this.renderToolbar()
     this.bindStoreToEngine()
+    this.syncViewportCursor()
     this.bindViewportEvents()
     this.bindKeyboardShortcuts()
   }
@@ -184,13 +231,118 @@ export class EditorApp {
     const st = this.store.state
     const isPlay = st.mode === 'play'
 
-    // Brand + Play/Stop
-    const leftGroup = document.createElement('div')
-    leftGroup.className = 'tb-group'
+    const navigation = document.createElement('div')
+    navigation.className = 'tb-navigation'
 
     const brand = document.createElement('span')
     brand.className = 'tb-brand'
     brand.textContent = 'MERUEM STUDIO'
+
+    const menuGroup = document.createElement('nav')
+    menuGroup.className = 'tb-menus'
+    menuGroup.setAttribute('aria-label', 'Editor menus')
+
+    const createMenu = (label: string, items: HTMLElement[]): HTMLDetailsElement => {
+      const menu = document.createElement('details')
+      menu.className = 'tb-menu'
+
+      const trigger = document.createElement('summary')
+      trigger.className = 'tb-menu-trigger'
+      trigger.textContent = label
+
+      const content = document.createElement('div')
+      content.className = 'tb-menu-content'
+      content.setAttribute('role', 'group')
+      content.setAttribute('aria-label', `${label} menu`)
+      content.append(...items)
+
+      for (const item of items) {
+        item.classList.add('tb-menu-item')
+        item.addEventListener('click', () => {
+          menu.open = false
+        })
+      }
+
+      menu.append(trigger, content)
+      return menu
+    }
+
+    const createMenuItem = (
+      label: string,
+      action: () => void,
+      options: { active?: boolean; danger?: boolean; disabled?: boolean } = {}
+    ): HTMLButtonElement => {
+      const button = document.createElement('button')
+      button.className = `tb-btn${options.active ? ' active' : ''}${options.danger ? ' danger' : ''}`
+      button.type = 'button'
+      button.textContent = label
+      button.disabled = options.disabled ?? false
+      if (options.active !== undefined) button.setAttribute('aria-pressed', String(options.active))
+      button.onclick = action
+      return button
+    }
+
+    const fileMenu = createMenu('File', [
+      createMenuItem('Import JSON…', () => this.importJson()),
+      createMenuItem('Export JSON', () => this.exportJson()),
+      createMenuItem('Reset Scene', () => {
+        if (window.confirm('Reset scene back to the default scene?')) {
+          this.store.resetToDefault()
+        }
+      }, { danger: true }),
+    ])
+
+    const tools: { id: EditorTool; label: string; key: string }[] = [
+      { id: 'select', label: 'Select', key: 'V' },
+      { id: 'paint', label: 'Brush', key: 'B' },
+      { id: 'rect', label: 'Rect', key: 'R' },
+      { id: 'erase', label: 'Erase', key: 'E' },
+      { id: 'entity', label: 'Entity', key: 'N' },
+      { id: 'prop', label: 'Prop', key: 'P' },
+      { id: 'collider', label: 'Collider', key: 'C' },
+      { id: 'hand', label: 'Move', key: 'H' },
+    ]
+    const editMenu = createMenu('Edit', [
+      ...tools.map((tool) =>
+        createMenuItem(`${tool.label} (${tool.key})`, () => this.store.setTool(tool.id), {
+          active: st.tool === tool.id,
+          disabled: isPlay,
+        })
+      ),
+      createMenuItem('↶ Undo', () => this.store.undo(), {
+        disabled: !this.store.canUndo() || isPlay,
+      }),
+      createMenuItem('↷ Redo', () => this.store.redo(), {
+        disabled: !this.store.canRedo() || isPlay,
+      }),
+    ])
+
+    const panelButtons = [
+      { panel: 'left' as const, label: 'Layers', close: '◀', open: '▶' },
+      { panel: 'right' as const, label: 'Inspector', close: '▶', open: '◀' },
+      { panel: 'bottom' as const, label: 'Assets', close: '▼', open: '▲' },
+    ]
+    const viewItems = [
+      createMenuItem('Grid', () => this.store.toggleGrid(), { active: st.showGrid }),
+      createMenuItem('Colliders', () => this.store.toggleColliders(), { active: st.showColliders }),
+      createMenuItem('Snap 16px', () => this.store.toggleSnap(), { active: st.snapToGrid }),
+      createMenuItem('Overview', () => {
+        this.engine.frameScene()
+      }),
+      ...panelButtons.map(({ panel, label }) => {
+        const collapsed = this.collapsedPanels[panel]
+        return createMenuItem(`${collapsed ? 'Show' : 'Hide'} ${label} panel`, () =>
+          this.togglePanel(panel), { active: !collapsed })
+      }),
+      createMenuItem(this.engine.isMuted() ? '🔇 Muted' : '🔊 Audio', () => {
+        this.engine.toggleMute()
+        this.renderToolbar()
+      }, { active: !this.engine.isMuted() }),
+    ]
+    const viewMenu = createMenu('View', viewItems)
+
+    navigation.append(brand, menuGroup)
+    menuGroup.append(fileMenu, editMenu, viewMenu)
 
     const playBtn = document.createElement('button')
     playBtn.className = `tb-btn play-btn ${isPlay ? 'playing' : ''}`
@@ -201,112 +353,58 @@ export class EditorApp {
       this.engine.setMode(next)
     }
 
-    leftGroup.append(brand, playBtn)
+    const playActions = document.createElement('div')
+    playActions.className = 'tb-play-actions'
+    playActions.appendChild(playBtn)
 
-    // Tool buttons
-    const toolsGroup = document.createElement('div')
-    toolsGroup.className = 'tb-group'
-    const tools: { id: EditorTool; label: string; key: string }[] = [
-      { id: 'select', label: 'Select', key: 'V' },
-      { id: 'paint', label: 'Brush', key: 'B' },
-      { id: 'rect', label: 'Rect', key: 'R' },
-      { id: 'erase', label: 'Erase', key: 'E' },
-      { id: 'entity', label: 'Entity', key: 'N' },
-      { id: 'prop', label: 'Prop', key: 'P' },
-      { id: 'collider', label: 'Collider', key: 'C' },
-    ]
-    for (const t of tools) {
-      const btn = document.createElement('button')
-      btn.className = `tb-btn ${st.tool === t.id ? 'active' : ''}`
-      btn.textContent = `${t.label} (${t.key})`
-      btn.disabled = isPlay
-      btn.onclick = () => this.store.setTool(t.id)
-      toolsGroup.appendChild(btn)
+    const gameWindowBtn = document.createElement('button')
+    gameWindowBtn.className = 'tb-btn game-window-btn'
+    gameWindowBtn.type = 'button'
+    gameWindowBtn.textContent = '↗ Game Window'
+    gameWindowBtn.title = 'Open the current scene in a full-size game window'
+    gameWindowBtn.onclick = () => this.openGameWindow()
+    playActions.appendChild(gameWindowBtn)
+
+    this.toolbarEl.append(navigation, playActions)
+  }
+
+  private openGameWindow(): void {
+    let sessionId: string
+    try {
+      sessionId = storePlaySession(this.store.state.level)
+    } catch (error) {
+      console.error('Failed to prepare the game window scene snapshot:', error)
+      window.alert('Could not prepare the game window. Export your scene and check available browser storage.')
+      return
     }
 
-    // View & History
-    const viewGroup = document.createElement('div')
-    viewGroup.className = 'tb-group'
-
-    const gridBtn = document.createElement('button')
-    gridBtn.className = `tb-btn ${st.showGrid ? 'active' : ''}`
-    gridBtn.textContent = 'Grid'
-    gridBtn.onclick = () => this.store.toggleGrid()
-
-    const colBtn = document.createElement('button')
-    colBtn.className = `tb-btn ${st.showColliders ? 'active' : ''}`
-    colBtn.textContent = 'Colliders'
-    colBtn.onclick = () => this.store.toggleColliders()
-
-    const snapBtn = document.createElement('button')
-    snapBtn.className = `tb-btn ${st.snapToGrid ? 'active' : ''}`
-    snapBtn.textContent = 'Snap 16px'
-    snapBtn.onclick = () => this.store.toggleSnap()
-
-    const overviewBtn = document.createElement('button')
-    overviewBtn.className = 'tb-btn'
-    overviewBtn.textContent = 'Overview'
-    overviewBtn.onclick = () => {
-      const tilemap = this.engine.getTilemap()
-      this.engine.setViewHeight(tilemap.worldHeight + 32)
-      this.engine.focusCameraOn(tilemap.worldWidth / 2, tilemap.worldHeight / 2)
+    const url = new URL(window.location.href)
+    url.searchParams.set('mode', 'play')
+    url.searchParams.set('session', sessionId)
+    const gameWindow = window.open(url.toString(), '_blank')
+    if (!gameWindow) {
+      discardPlaySession(sessionId)
+      window.alert('The game window was blocked. Allow pop-ups for MERUEM and try again.')
+      return
     }
-
-    const undoBtn = document.createElement('button')
-    undoBtn.className = 'tb-btn'
-    undoBtn.textContent = '↶ Undo'
-    undoBtn.disabled = !this.store.canUndo() || isPlay
-    undoBtn.onclick = () => this.store.undo()
-
-    const redoBtn = document.createElement('button')
-    redoBtn.className = 'tb-btn'
-    redoBtn.textContent = '↷ Redo'
-    redoBtn.disabled = !this.store.canRedo() || isPlay
-    redoBtn.onclick = () => this.store.redo()
-
-    viewGroup.append(gridBtn, colBtn, snapBtn, overviewBtn, undoBtn, redoBtn)
-
-    // File I/O
-    const ioGroup = document.createElement('div')
-    ioGroup.className = 'tb-group'
-
-    const exportBtn = document.createElement('button')
-    exportBtn.className = 'tb-btn'
-    exportBtn.textContent = 'Export JSON'
-    exportBtn.onclick = () => this.exportJson()
-
-    const importBtn = document.createElement('button')
-    importBtn.className = 'tb-btn'
-    importBtn.textContent = 'Import JSON'
-    importBtn.onclick = () => this.importJson()
-
-    const resetBtn = document.createElement('button')
-    resetBtn.className = 'tb-btn danger'
-    resetBtn.textContent = 'Reset Level'
-    resetBtn.onclick = () => {
-      if (window.confirm('Reset level back to default Level 1?')) {
-        this.store.resetToDefault()
-      }
-    }
-
-    const muteBtn = document.createElement('button')
-    muteBtn.className = `tb-btn ${this.engine.isMuted() ? 'active' : ''}`
-    muteBtn.textContent = this.engine.isMuted() ? '🔇 Muted' : '🔊 Audio'
-    muteBtn.onclick = () => {
-      this.engine.toggleMute()
-      this.renderToolbar()
-    }
-
-    ioGroup.append(exportBtn, importBtn, resetBtn, muteBtn)
-    this.toolbarEl.append(leftGroup, toolsGroup, viewGroup, ioGroup)
+    gameWindow.opener = null
   }
 
   private bindStoreToEngine(): void {
     this.store.subscribe((kind) => {
       this.renderToolbar()
+      this.syncViewportCursor()
       switch (kind) {
         case 'all':
+          void this.engine.loadLevelDocWithAssets(this.store.state.level, true).catch((error: unknown) => {
+            console.error('Failed to load scene assets:', error)
+            const message = error instanceof Error ? error.message : String(error)
+            this.statusEl.textContent = `Asset load failed: ${message}`
+          })
+          break
+        case 'room-size':
           this.engine.loadLevelDoc(this.store.state.level, true)
+          this.engine.frameScene()
           break
         case 'tiles-terrain':
           this.engine.rebuildTileLayer('terrain', this.store.state.level)
@@ -328,6 +426,20 @@ export class EditorApp {
         case 'entities':
           this.engine.rebuildEntities(this.store.state.level)
           break
+        case 'player':
+          this.engine.updatePlayerAnimator(this.store.state.level.playerAnimator)
+          break
+        case 'player-spawn':
+          this.engine.setPlayerSpawn(
+            this.store.state.level.playerSpawn.x,
+            this.store.state.level.playerSpawn.y
+          )
+          break
+        case 'assets':
+          this.engine.rebuildProps(this.store.state.level)
+          this.engine.rebuildEntities(this.store.state.level)
+          this.engine.resetPlayer()
+          break
         case 'layers':
           this.engine.applyLayerSettings(this.store.state.level)
           break
@@ -336,6 +448,10 @@ export class EditorApp {
           break
       }
     })
+  }
+
+  private syncViewportCursor(): void {
+    this.viewportEl.classList.toggle('hand-tool', this.store.state.tool === 'hand')
   }
 
   private pickObjectAt(tiledX: number, tiledY: number): EditorSelection {
@@ -373,8 +489,9 @@ export class EditorApp {
     }
 
     // Tile check (terrain first, then walls)
-    const col = Math.floor(tiledX / 16)
-    const row = Math.floor(tiledY / 16)
+    const tileSize = doc.meta.tileSize
+    const col = Math.floor(tiledX / tileSize)
+    const row = Math.floor(tiledY / tileSize)
     if (col >= 0 && col < doc.meta.width && row >= 0 && row < doc.meta.height) {
       const idx = row * doc.meta.width + col
       const terrainGid = doc.tileLayers.terrain[idx]
@@ -387,7 +504,60 @@ export class EditorApp {
       }
     }
 
-    return { kind: 'level' }
+    return { kind: 'scene' }
+  }
+
+  private collectItemsInRect(
+    start: { x: number; y: number },
+    end: { x: number; y: number }
+  ): EditorSelection[] {
+    const doc = this.store.state.level
+    const minX = Math.min(start.x, end.x)
+    const maxX = Math.max(start.x, end.x)
+    const minY = Math.min(start.y, end.y)
+    const maxY = Math.max(start.y, end.y)
+    const items: EditorSelection[] = []
+    const intersects = (x: number, y: number, halfW: number, halfH: number) =>
+      x + halfW >= minX && x - halfW <= maxX && y + halfH >= minY && y - halfH <= maxY
+
+    if (intersects(doc.playerSpawn.x, doc.playerSpawn.y, 7, 20)) {
+      items.push({ kind: 'player' })
+    }
+
+    for (const entity of doc.entities) {
+      if (intersects(entity.x, entity.y, entity.props.hw, entity.props.hh)) {
+        items.push({ kind: 'entity', id: entity.id })
+      }
+    }
+
+    const assets = this.engine.getAssets()
+    for (const prop of doc.props) {
+      const asset = assets.props[prop.propKey]
+      const width = asset?.width ?? 32
+      const height = asset?.height ?? 32
+      if (intersects(prop.x + width / 2, prop.y + height / 2, width / 2, height / 2)) {
+        items.push({ kind: 'prop', id: prop.id })
+      }
+    }
+
+    const tileSize = doc.meta.tileSize
+    const minCol = Math.max(0, Math.floor(minX / tileSize))
+    const maxCol = Math.min(doc.meta.width - 1, Math.floor(maxX / tileSize))
+    const minRow = Math.max(0, Math.floor(minY / tileSize))
+    const maxRow = Math.min(doc.meta.height - 1, Math.floor(maxY / tileSize))
+    for (let row = minRow; row <= maxRow; row++) {
+      for (let col = minCol; col <= maxCol; col++) {
+        const centerX = (col + 0.5) * tileSize
+        const centerY = (row + 0.5) * tileSize
+        if (centerX < minX || centerX > maxX || centerY < minY || centerY > maxY) continue
+        const index = row * doc.meta.width + col
+        for (const layer of ['terrain', 'walls'] as const) {
+          const gid = doc.tileLayers[layer][index]
+          if (gid > 0) items.push({ kind: 'tile', col, row, gid, layer })
+        }
+      }
+    }
+    return items
   }
 
   private showColliderMenu(clientX: number, clientY: number, gid: number): void {
@@ -432,6 +602,42 @@ export class EditorApp {
     setTimeout(() => window.addEventListener('mousedown', close), 0)
   }
 
+  private paintBrushTo(col: number, row: number): void {
+    if (!this.paintStrokeOrigin || !this.lastPaintTile) return
+
+    let x = this.lastPaintTile.col
+    let y = this.lastPaintTile.row
+    const dx = Math.abs(col - x)
+    const dy = Math.abs(row - y)
+    const stepX = x < col ? 1 : -1
+    const stepY = y < row ? 1 : -1
+    let error = dx - dy
+
+    while (x !== col || y !== row) {
+      const doubledError = error * 2
+      if (doubledError > -dy) {
+        error -= dy
+        x += stepX
+      }
+      if (doubledError < dx) {
+        error += dx
+        y += stepY
+      }
+      if (this.store.state.tool === 'paint') {
+        this.store.paintTilePatternAt(
+          this.paintStrokeOrigin.col,
+          this.paintStrokeOrigin.row,
+          x,
+          y
+        )
+      } else {
+        this.store.paintTile(x, y, 0, false)
+      }
+    }
+
+    this.lastPaintTile = { col, row }
+  }
+
   private bindViewportEvents(): void {
     const canvas = this.engine.renderer.domElement
 
@@ -444,8 +650,9 @@ export class EditorApp {
       // Right-click with Collider tool opens collider type picker
       if (e.button === 2 && this.store.state.tool === 'collider') {
         const pt = this.engine.screenToWorld(e.clientX, e.clientY)
-        const col = Math.floor(pt.tiledX / 16)
-        const row = Math.floor(pt.tiledY / 16)
+        const tileSize = this.store.state.level.meta.tileSize
+        const col = Math.floor(pt.tiledX / tileSize)
+        const row = Math.floor(pt.tiledY / tileSize)
         const gid = this.engine.getTilemap().getGid(col, row)
         if (gid > 0 && gid < 289) {
           this.showColliderMenu(e.clientX, e.clientY, gid)
@@ -454,26 +661,39 @@ export class EditorApp {
       }
 
       // Pan with middle mouse, right mouse, or Space/Alt + left mouse
-      if (e.button === 1 || e.button === 2 || (e.button === 0 && (this.spaceHeld || e.altKey))) {
+      if (
+        e.button === 1 ||
+        e.button === 2 ||
+        (e.button === 0 && (this.store.state.tool === 'hand' || this.spaceHeld || e.altKey))
+      ) {
         this.isPanning = true
+        canvas.parentElement?.classList.add('is-panning')
         return
       }
 
       if (e.button !== 0) return
 
       const pt = this.engine.screenToWorld(e.clientX, e.clientY)
-      const col = Math.floor(pt.tiledX / 16)
-      const row = Math.floor(pt.tiledY / 16)
+      const tileSize = this.store.state.level.meta.tileSize
+      const col = Math.floor(pt.tiledX / tileSize)
+      const row = Math.floor(pt.tiledY / tileSize)
       const tool = this.store.state.tool
-      const snap = (v: number) => (this.store.state.snapToGrid ? Math.round(v / 16) * 16 : Math.round(v))
+      const snap = (v: number) =>
+        this.store.state.snapToGrid
+          ? Math.round(v / tileSize) * tileSize
+          : Math.round(v)
 
       if (tool === 'paint') {
         this.store.pushUndo()
         this.isPainting = true
-        this.store.paintTile(col, row, this.store.state.selectedGid, false)
+        this.paintStrokeOrigin = { col, row }
+        this.lastPaintTile = { col, row }
+        this.store.paintTilePatternAt(col, row, col, row)
       } else if (tool === 'erase') {
         this.store.pushUndo()
         this.isPainting = true
+        this.paintStrokeOrigin = { col, row }
+        this.lastPaintTile = { col, row }
         this.store.paintTile(col, row, 0, false)
       } else if (tool === 'rect') {
         this.rectStartTile = { col, row }
@@ -495,10 +715,31 @@ export class EditorApp {
         this.store.addProp(this.store.state.selectedPropKey, snap(pt.tiledX), snap(pt.tiledY))
       } else if (tool === 'select') {
         const picked = this.pickObjectAt(pt.tiledX, pt.tiledY)
-        if (picked.kind === 'tile') {
-          this.store.setSelectedGid(picked.gid)
-          this.store.setTool('select')
+        const alreadySelected = this.store.isSelectionItemSelected(picked)
+        if (picked.kind === 'scene' || (picked.kind === 'tile' && !alreadySelected)) {
+          if (picked.kind === 'tile') {
+            this.store.setSelectedGid(picked.gid)
+            this.store.setTool('select')
+            this.marqueePendingSelection = picked
+          } else {
+            this.store.setSelection(picked)
+            this.marqueePendingSelection = null
+          }
+          this.isMarqueeSelecting = true
+          this.marqueeStart = { x: pt.tiledX, y: pt.tiledY }
+          return
         }
+
+        if (alreadySelected) {
+          this.store.pushUndo()
+          this.isDraggingObj = true
+          this.isDraggingGroup = true
+          this.dragOriginWorld = { x: pt.tiledX, y: pt.tiledY }
+          this.lastGroupOffset = { x: 0, y: 0 }
+          this.lastGroupTileOffset = { col: 0, row: 0 }
+          return
+        }
+
         this.store.setSelection(picked)
         if (picked.kind === 'entity') {
           const ent = this.store.state.level.entities.find((x) => x.id === picked.id)
@@ -527,8 +768,9 @@ export class EditorApp {
       if (this.store.state.mode === 'play') return
 
       const pt = this.engine.screenToWorld(e.clientX, e.clientY)
-      const col = Math.floor(pt.tiledX / 16)
-      const row = Math.floor(pt.tiledY / 16)
+      const tileSize = this.store.state.level.meta.tileSize
+      const col = Math.floor(pt.tiledX / tileSize)
+      const row = Math.floor(pt.tiledY / tileSize)
       const inBounds =
         col >= 0 &&
         col < this.store.state.level.meta.width &&
@@ -540,7 +782,8 @@ export class EditorApp {
       this.statusEl.textContent =
         `Mode: EDIT · Layer: ${this.store.state.activeTileLayer.toUpperCase()} · ` +
         `Tile: (${col}, ${row}) GID:${gid} · Pos: (${Math.round(pt.tiledX)}, ${Math.round(pt.tiledY)}) · ` +
-        `Pan: Middle/Right Drag or Space+Drag`
+        `Pan: Middle/Right Drag or Space+Drag` +
+        (this.store.state.tool === 'select' ? ' · Drag to select; drag selection to move' : '')
 
       if (this.isPanning) {
         const rect = canvas.getBoundingClientRect()
@@ -553,13 +796,43 @@ export class EditorApp {
         return
       }
 
+      if (this.isMarqueeSelecting && this.marqueeStart) {
+        this.overlay.showSelectionRect(
+          this.marqueeStart.x,
+          this.marqueeStart.y,
+          pt.tiledX,
+          pt.tiledY
+        )
+        return
+      }
+
       if (this.isPainting) {
-        const gidToWrite = this.store.state.tool === 'erase' ? 0 : this.store.state.selectedGid
-        this.store.paintTile(col, row, gidToWrite, false)
+        this.paintBrushTo(col, row)
         return
       }
 
       if (this.isDraggingObj) {
+        if (this.isDraggingGroup) {
+          const snap = (value: number) =>
+            this.store.state.snapToGrid ? Math.round(value / 8) * 8 : Math.round(value)
+          const offsetX = snap(pt.tiledX - this.dragOriginWorld.x)
+          const offsetY = snap(pt.tiledY - this.dragOriginWorld.y)
+          const tileOffsetCol = Math.round((pt.tiledX - this.dragOriginWorld.x) / tileSize)
+          const tileOffsetRow = Math.round((pt.tiledY - this.dragOriginWorld.y) / tileSize)
+          const moved = this.store.moveMultiSelection(
+            offsetX - this.lastGroupOffset.x,
+            offsetY - this.lastGroupOffset.y,
+            tileOffsetCol - this.lastGroupTileOffset.col,
+            tileOffsetRow - this.lastGroupTileOffset.row
+          )
+          this.lastGroupOffset = { x: offsetX, y: offsetY }
+          this.lastGroupTileOffset = {
+            col: this.lastGroupTileOffset.col + moved.tileDeltaCol,
+            row: this.lastGroupTileOffset.row + moved.tileDeltaRow,
+          }
+          return
+        }
+
         const snap = (v: number) =>
           this.store.state.snapToGrid ? Math.round(v / 8) * 8 : Math.round(v)
         const nx = snap(pt.tiledX + this.dragOffset.x)
@@ -583,21 +856,43 @@ export class EditorApp {
     })
 
     window.addEventListener('mouseup', (e) => {
+      if (this.isMarqueeSelecting && this.marqueeStart) {
+        const pt = this.engine.screenToWorld(e.clientX, e.clientY)
+        const dx = Math.abs(pt.tiledX - this.marqueeStart.x)
+        const dy = Math.abs(pt.tiledY - this.marqueeStart.y)
+        if (Math.max(dx, dy) >= 4) {
+          this.store.setMultiSelection(
+            this.collectItemsInRect(this.marqueeStart, { x: pt.tiledX, y: pt.tiledY })
+          )
+        } else if (this.marqueePendingSelection) {
+          this.store.setSelection(this.marqueePendingSelection)
+        }
+        this.overlay.clearSelectionRect()
+      }
       if (this.rectStartTile && this.store.state.tool === 'rect') {
         const pt = this.engine.screenToWorld(e.clientX, e.clientY)
-        const col = Math.floor(pt.tiledX / 16)
-        const row = Math.floor(pt.tiledY / 16)
+        const tileSize = this.store.state.level.meta.tileSize
+        const col = Math.floor(pt.tiledX / tileSize)
+        const row = Math.floor(pt.tiledY / tileSize)
         this.store.paintRect(
           this.rectStartTile.col,
           this.rectStartTile.row,
           col,
           row,
-          this.store.state.selectedGid
+          this.store.state.selectedGid,
+          this.store.state.selectedTilePattern
         )
       }
       this.isPanning = false
+      canvas.parentElement?.classList.remove('is-panning')
       this.isDraggingObj = false
+      this.isDraggingGroup = false
+      this.isMarqueeSelecting = false
+      this.marqueeStart = null
+      this.marqueePendingSelection = null
       this.isPainting = false
+      this.paintStrokeOrigin = null
+      this.lastPaintTile = null
       this.rectStartTile = null
     })
 
@@ -653,6 +948,9 @@ export class EditorApp {
         case 'KeyC':
           this.store.setTool('collider')
           break
+        case 'KeyH':
+          this.store.setTool('hand')
+          break
         case 'Delete':
         case 'Backspace':
           this.store.deleteSelection()
@@ -677,7 +975,12 @@ export class EditorApp {
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = 'level1.meruem.json'
+    const sceneSlug =
+      this.store.state.level.meta.name
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '') || 'untitled'
+    a.download = `scene-${sceneSlug}.meruem.json`
     a.click()
     URL.revokeObjectURL(url)
   }
@@ -693,12 +996,15 @@ export class EditorApp {
         const text = await file.text()
         const doc = JSON.parse(text) as LevelDocument
         if (doc && doc.tileLayers && Array.isArray(doc.entities)) {
+          await this.engine.prepareImportedAssets(doc)
           this.store.loadImportedLevel(doc)
         } else {
-          window.alert('Invalid .meruem.json level file.')
+          window.alert('Invalid .meruem.json scene file.')
         }
-      } catch {
-        window.alert('Failed to parse JSON file.')
+      } catch (error) {
+        console.error('Failed to import scene JSON:', error)
+        const message = error instanceof Error ? error.message : String(error)
+        window.alert(`Failed to import JSON file: ${message}`)
       }
     }
     input.click()

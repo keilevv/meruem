@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import type { ImportedAssetDef } from './LevelSchema'
 
 export interface SpriteSheetDef {
   texture: THREE.Texture
@@ -16,6 +17,10 @@ export interface GameAssets {
   }
   props: Record<string, { texture: THREE.Texture; width: number; height: number }>
   playerAnims: Record<string, THREE.Texture[]>
+  playerShootPose: {
+    body: THREE.Texture
+    head: THREE.Texture
+  }
   fxAnims: {
     charge: THREE.Texture[]
     fly: THREE.Texture[]
@@ -31,7 +36,17 @@ export interface GameAssets {
     impact: SpriteSheetDef
     enemyDeath: SpriteSheetDef
     powerUp: SpriteSheetDef
+    playerIdle: SpriteSheetDef
+    playerRun: SpriteSheetDef
+    playerRunShoot: SpriteSheetDef
+    playerJump: SpriteSheetDef
+    playerStand: SpriteSheetDef
+    playerDuck: SpriteSheetDef
+    playerHurt: SpriteSheetDef
+    playerCling: SpriteSheetDef
+    gateOpen: SpriteSheetDef
   }
+  customSheets: Record<string, SpriteSheetDef>
 }
 
 const textureLoader = new THREE.TextureLoader()
@@ -97,6 +112,8 @@ export async function loadAllAssets(): Promise<GameAssets> {
     playerJump,
     playerDuck,
     playerStand,
+    playerShootBody,
+    playerShootHead,
     playerHurt,
     playerCling,
     crabIdle,
@@ -108,6 +125,7 @@ export async function loadAllAssets(): Promise<GameAssets> {
     impact,
     enemyDeath,
     powerUp,
+    gateOpen,
     fxCharge,
     fxFly,
     fxImpact,
@@ -130,6 +148,8 @@ export async function loadAllAssets(): Promise<GameAssets> {
     loadFrames(numberedPaths('/Assets/PNG/sprites/player/player-jump/player-jump-', 6)),
     loadFrames(['/Assets/PNG/sprites/player/player-duck/player-duck.png']),
     loadFrames(numberedPaths('/Assets/PNG/sprites/player/player-stand/player-stand-', 3)),
+    loadTexture('/Assets/PNG/sprites/player/player-stand/player-stand-body-1.png'),
+    loadTexture('/Assets/PNG/sprites/player/player-stand/player-stand-head-1.png'),
     loadFrames(numberedPaths('/Assets/PNG/sprites/player/player-hurt/player-hurt-', 2)),
     loadFrames(['/Assets/PNG/sprites/player/player-cling/player-cling.png']),
     loadSheet('/Assets/PNG/spritesheets/enemies/crab-idle.png', 4),
@@ -141,6 +161,7 @@ export async function loadAllAssets(): Promise<GameAssets> {
     loadSheet('/Assets/PNG/spritesheets/Fx/impact.png', 5),
     loadSheet('/Assets/PNG/spritesheets/Fx/enemy-death.png', 5),
     loadSheet('/Assets/PNG/spritesheets/Fx/power-up.png', 7),
+    loadSheet('/Assets/PNG/spritesheets/props/gate-open.png', 3),
     loadFrames([
       '/Assets/PNG/sprites/Fx/shot-new/charge/sprite_01.png',
       '/Assets/PNG/sprites/Fx/shot-new/charge/sprite_02.png',
@@ -162,6 +183,26 @@ export async function loadAllAssets(): Promise<GameAssets> {
       '/Assets/PNG/sprites/Fx/shot-new/fly/sprite_12.png',
     ]),
     loadFrames(numberedPaths('/Assets/PNG/sprites/Fx/impact/impact-', 5)),
+  ])
+
+  const [
+    playerIdleSheet,
+    playerRunSheet,
+    playerRunShootSheet,
+    playerJumpSheet,
+    playerStandSheet,
+    playerDuckSheet,
+    playerHurtSheet,
+    playerClingSheet,
+  ] = await Promise.all([
+    loadSheet('/Assets/PNG/spritesheets/player/player-idle.png', 4),
+    loadSheet('/Assets/PNG/spritesheets/player/player-run.png', 10),
+    loadSheet('/Assets/PNG/spritesheets/player/player-run-shoot.png', 10),
+    loadSheet('/Assets/PNG/spritesheets/player/player-jump.png', 6),
+    loadSheet('/Assets/PNG/spritesheets/player/player-stand.png', 3),
+    loadSheet('/Assets/PNG/spritesheets/player/player-duck.png', 1),
+    loadSheet('/Assets/PNG/spritesheets/player/player-hurt.png', 2),
+    loadSheet('/Assets/PNG/spritesheets/player/player-cling.png', 1),
   ])
 
   const propEntry = (texture: THREE.Texture) => {
@@ -192,6 +233,10 @@ export async function loadAllAssets(): Promise<GameAssets> {
       hurt: playerHurt,
       cling: playerCling,
     },
+    playerShootPose: {
+      body: playerShootBody,
+      head: playerShootHead,
+    },
     fxAnims: {
       charge: fxCharge,
       fly: fxFly,
@@ -207,7 +252,55 @@ export async function loadAllAssets(): Promise<GameAssets> {
       impact,
       enemyDeath,
       powerUp,
+      gateOpen,
+      playerIdle: playerIdleSheet,
+      playerRun: playerRunSheet,
+      playerRunShoot: playerRunShootSheet,
+      playerJump: playerJumpSheet,
+      playerStand: playerStandSheet,
+      playerDuck: playerDuckSheet,
+      playerHurt: playerHurtSheet,
+      playerCling: playerClingSheet,
     },
+    customSheets: {},
+  }
+}
+
+export async function loadImportedSpriteSheet(
+  asset: ImportedAssetDef
+): Promise<SpriteSheetDef> {
+  if (!/^data:image\/(?:png|jpeg|webp|gif);base64,/.test(asset.dataUrl)) {
+    throw new Error(`Imported asset "${asset.label}" must be a supported embedded image.`)
+  }
+  const texture = await loadTexture(asset.dataUrl)
+  const image = texture.image as { width: number; height: number }
+  if (
+    !Number.isInteger(asset.frames) ||
+    asset.frames < 1 ||
+    asset.frames > image.width ||
+    image.width % asset.frames !== 0
+  ) {
+    texture.dispose()
+    throw new Error(`Frame count must divide the image width evenly for "${asset.label}".`)
+  }
+  return {
+    texture,
+    frames: asset.frames,
+    frameWidth: image.width / asset.frames,
+    frameHeight: image.height,
+  }
+}
+
+export function getSpriteSheet(assets: GameAssets, key: string): SpriteSheetDef | undefined {
+  const sheet = (assets.sheets as Record<string, SpriteSheetDef>)[key] ?? assets.customSheets[key]
+  if (sheet) return sheet
+  const prop = assets.props[key]
+  if (!prop) return undefined
+  return {
+    texture: prop.texture,
+    frames: 1,
+    frameWidth: prop.width,
+    frameHeight: prop.height,
   }
 }
 
@@ -229,7 +322,7 @@ export interface SpriteSheetCatalogEntry {
   label: string
   url: string
   frames: number
-  category: 'enemies' | 'player' | 'fx'
+  category: 'enemies' | 'player' | 'fx' | 'props' | 'custom'
 }
 
 export const SPRITE_SHEET_CATALOG: SpriteSheetCatalogEntry[] = [
@@ -242,6 +335,14 @@ export const SPRITE_SHEET_CATALOG: SpriteSheetCatalogEntry[] = [
   { key: 'shot', label: 'Shot FX', url: '/Assets/PNG/spritesheets/Fx/shot.png', frames: 2, category: 'fx' },
   { key: 'impact', label: 'Impact FX', url: '/Assets/PNG/spritesheets/Fx/impact.png', frames: 5, category: 'fx' },
   { key: 'enemyDeath', label: 'Enemy Death FX', url: '/Assets/PNG/spritesheets/Fx/enemy-death.png', frames: 5, category: 'fx' },
+  { key: 'gate-01', label: 'Gate 01', url: '/Assets/PNG/environment/props/gate-1.png', frames: 1, category: 'props' },
+  { key: 'gate-02', label: 'Gate 02', url: '/Assets/PNG/environment/props/gate-2.png', frames: 1, category: 'props' },
+  { key: 'gate-03', label: 'Gate 03', url: '/Assets/PNG/environment/props/gate-3.png', frames: 1, category: 'props' },
+  { key: 'plant-big', label: 'Big Plant', url: '/Assets/PNG/environment/props/plant-big.png', frames: 1, category: 'props' },
+  { key: 'plant-small', label: 'Small Plant', url: '/Assets/PNG/environment/props/plant-small.png', frames: 1, category: 'props' },
+  { key: 'stalactite', label: 'Stalactite', url: '/Assets/PNG/environment/props/stalactite.png', frames: 1, category: 'props' },
+  { key: 'stone-head', label: 'Stone Head', url: '/Assets/PNG/environment/props/stone-head.png', frames: 1, category: 'props' },
+  { key: 'stone', label: 'Stone', url: '/Assets/PNG/environment/props/stone.png', frames: 1, category: 'props' },
   { key: 'playerIdle', label: 'Player Idle', url: '/Assets/PNG/spritesheets/player/player-idle.png', frames: 4, category: 'player' },
   { key: 'playerRun', label: 'Player Run', url: '/Assets/PNG/spritesheets/player/player-run.png', frames: 10, category: 'player' },
   { key: 'playerRunShoot', label: 'Player Run+Shoot', url: '/Assets/PNG/spritesheets/player/player-run-shoot.png', frames: 10, category: 'player' },
@@ -250,4 +351,20 @@ export const SPRITE_SHEET_CATALOG: SpriteSheetCatalogEntry[] = [
   { key: 'playerDuck', label: 'Player Duck', url: '/Assets/PNG/spritesheets/player/player-duck.png', frames: 1, category: 'player' },
   { key: 'playerHurt', label: 'Player Hurt', url: '/Assets/PNG/spritesheets/player/player-hurt.png', frames: 2, category: 'player' },
   { key: 'playerCling', label: 'Player Cling', url: '/Assets/PNG/spritesheets/player/player-cling.png', frames: 1, category: 'player' },
+  { key: 'gateOpen', label: 'Gate Open', url: '/Assets/PNG/spritesheets/props/gate-open.png', frames: 3, category: 'props' },
 ]
+
+export function getSpriteSheetCatalog(
+  importedAssets: ImportedAssetDef[] = []
+): SpriteSheetCatalogEntry[] {
+  return [
+    ...SPRITE_SHEET_CATALOG,
+    ...importedAssets.map((asset) => ({
+      key: asset.key,
+      label: asset.label,
+      url: asset.dataUrl,
+      frames: asset.frames,
+      category: 'custom' as const,
+    })),
+  ]
+}

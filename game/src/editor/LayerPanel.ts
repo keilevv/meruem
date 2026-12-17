@@ -20,7 +20,8 @@ export class LayerPanel {
         kind === 'entities' ||
         kind === 'props' ||
         kind === 'selection' ||
-        kind === 'tool'
+        kind === 'tool' ||
+        kind === 'scene-meta'
       ) {
         this.render()
       }
@@ -120,13 +121,13 @@ export class LayerPanel {
     const sel = this.store.state.selection
     const q = this.filterText.trim().toLowerCase()
 
-    // Level Atmosphere item
-    if (!q || 'level atmosphere'.includes(q)) {
-      const lvlRow = document.createElement('div')
-      lvlRow.className = `tree-row ${sel.kind === 'level' ? 'selected' : ''}`
-      lvlRow.innerHTML = `<span class="tag tag-lvl">LVL</span><span class="tree-label">${doc.meta.name}</span>`
-      lvlRow.onclick = () => this.store.setSelection({ kind: 'level' })
-      container.appendChild(lvlRow)
+    // Scene settings item
+    if (!q || 'scene atmosphere'.includes(q)) {
+      const sceneRow = document.createElement('div')
+      sceneRow.className = `tree-row ${sel.kind === 'scene' ? 'selected' : ''}`
+      sceneRow.innerHTML = `<span class="tag tag-scene">SCN</span><span class="tree-label">${doc.meta.name}</span>`
+      sceneRow.onclick = () => this.store.setSelection({ kind: 'scene' })
+      container.appendChild(sceneRow)
     }
 
     // Player Spawn
@@ -148,7 +149,7 @@ export class LayerPanel {
       const isSelected = sel.kind === 'entity' && sel.id === ent.id
       row.className = `tree-row ${isSelected ? 'selected' : ''}`
       const tagClass = ent.prefab === 'PowerUp' ? 'tag-itm' : 'tag-enm'
-      const tagText = ent.prefab === 'PowerUp' ? 'ITM' : 'ENM'
+      const tagText = ent.prefab === 'PowerUp' ? 'ITM' : ent.prefab === 'Ophanim' ? 'OPH' : 'ENM'
       row.innerHTML = `<span class="tag ${tagClass}">${tagText}</span><span class="tree-label">${ent.name}</span><span class="badge">${ent.behavior.preset}</span>`
       row.onclick = () => {
         this.store.setSelection({ kind: 'entity', id: ent.id })

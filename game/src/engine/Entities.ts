@@ -1,7 +1,8 @@
 import * as THREE from 'three'
-import type { GameAssets, SpriteSheetDef } from './AssetManager'
-import { FrameAnimator, SheetAnimator } from './Animator'
+import { getSpriteSheet, type GameAssets, type SpriteSheetDef } from './AssetManager'
+import { findAnimationTransition, FrameAnimator, SheetAnimator, type SheetAnimConfig } from './Animator'
 import { tiledToWorldY, type AABB, type TilemapWorld } from './Tilemap'
+import type { AnimatorDef } from './LevelSchema'
 
 export function aabbOverlap(a: AABB, b: AABB): boolean {
   return Math.abs(a.x - b.x) < a.hw + b.hw && Math.abs(a.y - b.y) < a.hh + b.hh
@@ -168,8 +169,10 @@ export class Player {
   public onFloor = false
   public isDucking = false
   public isShooting = false
+  public aimAngle = 0
   public hurtTimer = 0
   private shotCooldown = 0
+  private shootingPoseTimer = 0
   private wasShootDown = false
   private chargeTime = 0
   private readonly midChargeTime = 0.55
@@ -184,9 +187,28 @@ export class Player {
   private readonly moveSpeed = 110
   private readonly jumpSpeed = 235
   private readonly visualOffsetY = 4
-  private readonly animator: FrameAnimator
+  private readonly animator: SheetAnimator
+  private readonly animatorTransitions: AnimatorDef['transitions']
+  private readonly shootingBodyMesh: THREE.Mesh
+  private readonly shootingHeadGroup: THREE.Group
+  private readonly shootingHeadMesh: THREE.Mesh
+  private aimVisualActive = false
+  private recoilTime = 0
+  private currentAnimState: string
+  private animStateTime = 0
 
-  constructor(tileX: number, tileY: number, assets: GameAssets, scene: THREE.Scene) {
+  private static readonly HEAD_PIVOT = { x: 44, y: 39 }
+  private static readonly AIM_SPEED_DEGREES = 120
+  private static readonly SHOOTING_POSE_DURATION = 0.9
+  private static readonly RECOIL_DURATION = 0.14
+
+  constructor(
+    tileX: number,
+    tileY: number,
+    assets: GameAssets,
+    scene: THREE.Scene,
+    animatorDef: AnimatorDef
+  ) {
     const startX = tileX * 16
     const startY = tiledToWorldY(tileY * 16)
     this.box = { x: startX, y: startY, hw: 5.5, hh: 20 }
@@ -195,6 +217,24 @@ export class Player {
     this.mesh = mesh
     this.mesh.position.set(this.box.x, this.box.y + this.visualOffsetY, 2)
     scene.add(this.mesh)
+
+    const body = createSpriteMesh(80, 80, assets.playerShootPose.body, 2.02)
+    this.shootingBodyMesh = body.mesh
+    this.shootingBodyMesh.visible = false
+    scene.add(this.shootingBodyMesh)
+
+    this.shootingHeadGroup = new THREE.Group()
+    this.shootingHeadGroup.position.z = 2.04
+    this.shootingHeadGroup.visible = false
+    const head = createSpriteMesh(80, 80, assets.playerShootPose.head, 0)
+    this.shootingHeadMesh = head.mesh
+    this.shootingHeadMesh.position.set(
+      40 - Player.HEAD_PIVOT.x,
+      Player.HEAD_PIVOT.y - 40,
+      0
+    )
+    this.shootingHeadGroup.add(this.shootingHeadMesh)
+    scene.add(this.shootingHeadGroup)
 
     this.chargeAuraMat = new THREE.ShaderMaterial({
       uniforms: {
@@ -246,21 +286,27 @@ export class Player {
       'charge'
     )
 
-    this.animator = new FrameAnimator(
-      material,
-      {
-        idle: { frames: assets.playerAnims.idle, fps: 6, loop: true },
-        run: { frames: assets.playerAnims.run, fps: 12, loop: true },
-        'run-shot': { frames: assets.playerAnims['run-shot'], fps: 12, loop: true },
-        duck: { frames: assets.playerAnims.duck, fps: 10, loop: true },
-        jump: { frames: assets.playerAnims.jump, fps: 10, loop: true },
-        fall: { frames: assets.playerAnims.fall, fps: 10, loop: true },
-        'shooting-hold': { frames: [assets.playerAnims.shooting[0]], fps: 1, loop: false },
-        shooting: { frames: assets.playerAnims.shooting, fps: 15, loop: true },
-        hurt: { frames: assets.playerAnims.hurt, fps: 6, loop: false },
-      },
-      'idle'
-    )
+    const animConfigs: Record<string, SheetAnimConfig> = {}
+    for (const [stateName, cfg] of Object.entries(animatorDef.states)) {
+      const sheet = getSpriteSheet(assets, cfg.sheetKey)
+      if (!sheet) {
+        throw new Error(`Unknown sprite sheet "${cfg.sheetKey}" in player state "${stateName}".`)
+      }
+      animConfigs[stateName] = {
+        sheet,
+        fps: cfg.fps,
+        loop: cfg.loop,
+        startFrame: cfg.startFrame,
+        frameCount: cfg.frameCount,
+      }
+    }
+    const initial = animConfigs[animatorDef.initial]
+      ? animatorDef.initial
+      : Object.keys(animConfigs)[0]
+    if (!initial) throw new Error('The player animation state machine must contain at least one state.')
+    this.currentAnimState = initial
+    this.animatorTransitions = animatorDef.transitions
+    this.animator = new SheetAnimator(material, animConfigs, initial)
   }
 
   public getChargeRatio(): number {
@@ -273,16 +319,37 @@ export class Player {
 
   update(
     dt: number,
-    input: { left: boolean; right: boolean; down: boolean; jump: boolean; shoot: boolean },
+    input: {
+      left: boolean
+      right: boolean
+      down: boolean
+      jump: boolean
+      shoot: boolean
+      aimUp: boolean
+      aimDown: boolean
+    },
     tilemap: TilemapWorld,
-    onShoot: (x: number, y: number, dir: number, ducking: boolean, tier: 0 | 1 | 2) => void
+    onShoot: (
+      x: number,
+      y: number,
+      dir: number,
+      ducking: boolean,
+      tier: 0 | 1 | 2,
+      aimAngle: number
+    ) => void
   ): void {
     if (this.shotCooldown > 0) this.shotCooldown -= dt
+    if (this.shootingPoseTimer > 0) this.shootingPoseTimer = Math.max(0, this.shootingPoseTimer - dt)
+    if (this.recoilTime > 0) this.recoilTime = Math.max(0, this.recoilTime - dt)
 
     if (this.hurtTimer > 0) {
       this.hurtTimer -= dt
       this.chargeTime = 0
+      this.shootingPoseTimer = 0
       this.wasShootDown = false
+      this.isShooting = false
+      this.aimAngle = 0
+      this.recoilTime = 0
     } else {
       if (input.left && !input.right) {
         this.vx = -this.moveSpeed
@@ -299,26 +366,47 @@ export class Player {
         this.onFloor = false
       }
 
+      const aimingPose =
+        (input.shoot || this.wasShootDown || this.shootingPoseTimer > 0) &&
+        this.onFloor &&
+        !this.isDucking &&
+        !input.jump
+      if (aimingPose && input.aimUp !== input.aimDown) {
+        this.aimAngle = THREE.MathUtils.clamp(
+          this.aimAngle + (input.aimUp ? 1 : -1) * Player.AIM_SPEED_DEGREES * dt,
+          -90,
+          90
+        )
+      } else if (!aimingPose) {
+        this.aimAngle = 0
+      }
+
       // Mega Man-style 3-tier hold-to-charge shooting
       if (input.shoot && !this.wasShootDown && this.shotCooldown <= 0) {
         this.shotCooldown = 0.18
         this.chargeTime = 0
-        onShoot(this.box.x, this.box.y, this.facing, this.isDucking, 0)
+        this.shootingPoseTimer = Player.SHOOTING_POSE_DURATION
+        this.recoilTime = Player.RECOIL_DURATION
+        onShoot(this.box.x, this.box.y, this.facing, this.isDucking, 0, this.aimAngle)
       } else if (input.shoot && this.wasShootDown) {
         this.chargeTime += dt
       } else if (!input.shoot && this.wasShootDown) {
         if (this.chargeTime >= this.fullChargeTime) {
           this.shotCooldown = 0.25
-          onShoot(this.box.x, this.box.y, this.facing, this.isDucking, 2)
+          this.shootingPoseTimer = Player.SHOOTING_POSE_DURATION
+          this.recoilTime = Player.RECOIL_DURATION
+          onShoot(this.box.x, this.box.y, this.facing, this.isDucking, 2, this.aimAngle)
         } else if (this.chargeTime >= this.midChargeTime) {
           this.shotCooldown = 0.2
-          onShoot(this.box.x, this.box.y, this.facing, this.isDucking, 1)
+          this.shootingPoseTimer = Player.SHOOTING_POSE_DURATION
+          this.recoilTime = Player.RECOIL_DURATION
+          onShoot(this.box.x, this.box.y, this.facing, this.isDucking, 1, this.aimAngle)
         }
         this.chargeTime = 0
       }
 
       this.wasShootDown = input.shoot
-      this.isShooting = input.shoot
+      this.isShooting = input.shoot || this.shootingPoseTimer > 0
     }
 
     this.vy += this.gravity * dt
@@ -329,55 +417,88 @@ export class Player {
     this.vy = col.vy
     this.onFloor = col.onFloor
 
-    // Clamp to horizontal world bounds
-    if (this.box.x < this.box.hw + 16) this.box.x = this.box.hw + 16
-    if (this.box.x > tilemap.worldWidth - this.box.hw - 16) {
-      this.box.x = tilemap.worldWidth - this.box.hw - 16
-    }
+    const minX = this.box.hw + 16
+    const maxX = tilemap.worldWidth - this.box.hw - 16
+    this.box.x =
+      minX > maxX ? tilemap.worldWidth / 2 : THREE.MathUtils.clamp(this.box.x, minX, maxX)
 
-    // Animation state machine
     if (this.hurtTimer > 0) {
-      this.animator.play('hurt')
-    } else if (this.onFloor) {
-      if (Math.abs(this.vx) > 0.1) {
-        this.isDucking = false
-        this.animator.play(this.isShooting ? 'run-shot' : 'run')
-      } else if (input.down) {
-        this.isDucking = true
-        this.animator.play('duck')
-      } else {
-        this.isDucking = false
-        if (this.isShooting) {
-          const isReady = this.chargeTime >= this.fullChargeTime
-          this.animator.play(isReady ? 'shooting' : 'shooting-hold')
-        } else {
-          this.animator.play('idle')
-        }
-      }
-    } else {
       this.isDucking = false
-      this.animator.play(this.vy >= 0 ? 'jump' : 'fall')
+    } else {
+      this.isDucking =
+        this.onFloor &&
+        Math.abs(this.vx) <= 0.1 &&
+        input.down &&
+        !this.isShooting
+    }
+    const nextState = findAnimationTransition(this.currentAnimState, this.animatorTransitions, {
+      vx: this.vx,
+      vy: this.vy,
+      onFloor: this.onFloor,
+      isShooting: this.isShooting,
+      isDucking: this.isDucking,
+      hurt: this.hurtTimer > 0,
+      chargeReady: this.chargeTime >= this.fullChargeTime,
+      stateTime: this.animStateTime,
+      aimAngle: this.aimAngle,
+    })
+    if (nextState !== this.currentAnimState) {
+      this.currentAnimState = nextState
+      this.animStateTime = 0
+      this.animator.play(nextState)
+    } else {
+      this.animStateTime += dt
     }
 
     this.animator.update(dt)
     this.mesh.position.set(this.box.x, this.box.y + this.visualOffsetY, 2)
     this.mesh.scale.x = this.facing
+    this.mesh.rotation.z = 0
+    this.aimVisualActive = this.isShooting && this.onFloor && !this.isDucking
+    this.mesh.visible = !this.aimVisualActive
+    this.shootingBodyMesh.visible = this.aimVisualActive
+    this.shootingBodyMesh.position.set(this.box.x, this.box.y + this.visualOffsetY, 2.02)
+    this.shootingBodyMesh.scale.x = this.facing
+
+    const recoilEnvelope = this.recoilTime / Player.RECOIL_DURATION
+    const recoilShake = recoilEnvelope > 0
+      ? Math.sin((Player.RECOIL_DURATION - this.recoilTime) * 92) * recoilEnvelope
+      : 0
+    const aimRadians = THREE.MathUtils.degToRad(this.aimAngle)
+    const recoilKick = recoilShake * 2.2
+    this.shootingHeadGroup.position.set(
+      this.box.x + this.facing * (Player.HEAD_PIVOT.x - 40) -
+        Math.cos(aimRadians) * this.facing * recoilKick,
+      this.box.y + this.visualOffsetY + 40 - Player.HEAD_PIVOT.y -
+        Math.sin(aimRadians) * recoilKick,
+      2.04
+    )
+    this.shootingHeadGroup.scale.x = this.facing
+    this.shootingHeadGroup.rotation.z =
+      aimRadians * this.facing + THREE.MathUtils.degToRad(recoilShake * 7) * this.facing
+    this.shootingHeadGroup.visible = this.aimVisualActive
 
     const chargeRatio = Math.min(1, this.chargeTime / this.fullChargeTime)
     if (chargeRatio > 0.12) {
       this.chargeElapsed += dt
-      const muzzleX = this.box.x + this.facing * 16
-      const muzzleY = this.isDucking ? this.box.y - 5 : this.box.y + 7
+      const angle = this.aimVisualActive ? THREE.MathUtils.degToRad(this.aimAngle) : 0
+      const directionX = Math.cos(angle) * this.facing
+      const directionY = Math.sin(angle)
+      const muzzleX = this.box.x + directionX * 16
+      const muzzleY = this.box.y + (this.isDucking ? -5 : 7) + directionY * 9
+      const aimRotation = Math.atan2(directionY, directionX)
 
       this.chargeAura.visible = true
       this.chargeAura.position.set(muzzleX, muzzleY, 2.05)
+      this.chargeAura.rotation.z = aimRotation
       this.chargeAuraMat.uniforms.uTime.value = this.chargeElapsed
       this.chargeAuraMat.uniforms.uCharge.value = chargeRatio
 
       this.chargeSprite.visible = true
       this.chargeSprite.position.set(muzzleX, muzzleY, 2.2)
+      this.chargeSprite.rotation.z = aimRotation
       const s = THREE.MathUtils.lerp(0.55, 0.9, chargeRatio)
-      this.chargeSprite.scale.set(this.facing * s, s, 1)
+      this.chargeSprite.scale.set(s, s, 1)
       this.chargeSpriteAnim.update(dt)
 
       const sys = this.chargeParticles
@@ -442,10 +563,14 @@ export class Player {
   public syncEditPreview(dt: number, tiledX: number, tiledY: number): void {
     this.box.x = tiledX
     this.box.y = tiledToWorldY(tiledY)
-    this.animator.play('idle')
     this.animator.update(dt)
     this.mesh.position.set(this.box.x, this.box.y + this.visualOffsetY, 2)
     this.mesh.scale.x = 1
+    this.mesh.rotation.z = 0
+    this.aimVisualActive = false
+    this.mesh.visible = true
+    this.shootingBodyMesh.visible = false
+    this.shootingHeadGroup.visible = false
     this.chargeAura.visible = false
     this.chargeSprite.visible = false
     this.chargeParticles.points.visible = false
@@ -455,6 +580,13 @@ export class Player {
     scene.remove(this.mesh)
     this.mesh.geometry.dispose()
     ;(this.mesh.material as THREE.Material).dispose()
+    this.animator.dispose()
+    scene.remove(this.shootingBodyMesh)
+    this.shootingBodyMesh.geometry.dispose()
+    ;(this.shootingBodyMesh.material as THREE.Material).dispose()
+    scene.remove(this.shootingHeadGroup)
+    this.shootingHeadMesh.geometry.dispose()
+    ;(this.shootingHeadMesh.material as THREE.Material).dispose()
     scene.remove(this.chargeAura)
     this.chargeAura.geometry.dispose()
     this.chargeAuraMat.dispose()
@@ -469,6 +601,7 @@ export interface Enemy {
   alive: boolean
   health: number
   box: AABB
+  hitByProjectile?(tier: 0 | 1 | 2, knockbackX: number, knockbackY: number): void
   update(dt: number, tilemap: TilemapWorld, playerBox: AABB): void
   destroy(scene: THREE.Scene): void
 }
@@ -660,6 +793,9 @@ export class Projectile {
   public readonly tier: 0 | 1 | 2
   public readonly box: AABB
   private readonly vx: number
+  private readonly vy: number
+  public readonly directionX: number
+  public readonly directionY: number
   private readonly mesh: THREE.Mesh
   private readonly animator: SheetAnimator | null
   private readonly flyMesh: THREE.Mesh | null = null
@@ -675,14 +811,22 @@ export class Projectile {
     dir: number,
     ducking: boolean,
     tier: 0 | 1 | 2,
+    aimAngleDegrees: number,
     assets: GameAssets,
     scene: THREE.Scene
   ) {
-    const startX = x + dir * 16
-    const startY = ducking ? y - 5 : y + 7
+    const aimAngle = THREE.MathUtils.degToRad(aimAngleDegrees)
+    const directionX = Math.cos(aimAngle) * dir
+    const directionY = Math.sin(aimAngle)
+    const startX = x + directionX * 16
+    const startY = y + (ducking ? -5 : 7) + directionY * 14
     this.tier = tier
     this.damage = tier === 2 ? 8 : tier === 1 ? 3 : 1
-    this.vx = (tier === 2 ? 290 : tier === 1 ? 265 : 240) * dir
+    const speed = tier === 2 ? 290 : tier === 1 ? 265 : 240
+    this.directionX = directionX
+    this.directionY = directionY
+    this.vx = speed * this.directionX
+    this.vy = speed * this.directionY
     this.trailRadius = tier === 2 ? 20 : 12
 
     if (tier >= 1) {
@@ -780,7 +924,7 @@ export class Projectile {
         const flyFx = createSpriteMesh(48, 38, assets.fxAnims.fly[0], 2.4)
         this.flyMesh = flyFx.mesh
         this.flyMesh.position.set(startX, startY, 2.4)
-        this.flyMesh.scale.x = dir
+        this.flyMesh.rotation.z = Math.atan2(directionY, directionX)
         scene.add(this.flyMesh)
         this.flyAnim = new FrameAnimator(
           flyFx.material,
@@ -793,7 +937,7 @@ export class Projectile {
       const { mesh, material } = createSpriteMesh(6, 4, null, 2.2)
       this.mesh = mesh
       this.mesh.position.set(startX, startY, 2.2)
-      this.mesh.scale.x = dir
+      this.mesh.rotation.z = Math.atan2(directionY, directionX)
       scene.add(this.mesh)
       this.shaderMat = null
 
@@ -808,6 +952,7 @@ export class Projectile {
   update(dt: number, tilemap: TilemapWorld): boolean {
     if (!this.alive) return false
     this.box.x += this.vx * dt
+    this.box.y += this.vy * dt
     if (this.animator) this.animator.update(dt)
     if (this.shaderMat) this.shaderMat.uniforms.uTime.value += dt
     this.mesh.position.set(this.box.x, this.box.y, this.shaderMat ? 2.3 : 2.2)
@@ -820,8 +965,6 @@ export class Projectile {
       this.trailTime += dt
       const sys = this.trailParticles
       sys.material.uniforms.uTime.value = this.trailTime
-      const dir = Math.sign(this.vx)
-
       for (let p = 0; p < sys.headCount; p++) {
         const tilt = (p * 0.89) % Math.PI
         const isWakeSpark = p % 2 === 1
@@ -834,19 +977,21 @@ export class Projectile {
           if (isWakeSpark) {
             // Streaming comet wake sparks flowing backward with sine turbulence
             const life = ((sampleT * 2.2 + p * 0.27) % 1 + 1) % 1
-            rx = -dir * (life * this.trailRadius * 1.9 + 2)
+            rx = -(life * this.trailRadius * 1.9 + 2)
             ry = Math.sin(sampleT * 10 + p * 2.1) * (this.trailRadius * 0.55) * (0.4 + life * 0.6)
           } else {
             // Helical 3D tilted orbit around the plasma ball
             const angle = sampleT * 11 + p * 1.41
             const ex = Math.cos(angle) * this.trailRadius
             const ey = Math.sin(angle) * (this.trailRadius * 0.55)
-            rx = ex * Math.cos(tilt) - ey * Math.sin(tilt) - dir * (t * 2.2)
+            rx = ex * Math.cos(tilt) - ey * Math.sin(tilt) - t * 2.2
             ry = ex * Math.sin(tilt) + ey * Math.cos(tilt)
           }
 
           const idx = p * sys.trailLength + t
-          sys.posAttr.setXYZ(idx, this.box.x + rx, this.box.y + ry, 0)
+          const worldRx = rx * this.directionX - ry * this.directionY
+          const worldRy = rx * this.directionY + ry * this.directionX
+          sys.posAttr.setXYZ(idx, this.box.x + worldRx, this.box.y + worldRy, 0)
           const tailScale = 1 - t / sys.trailLength
           sys.sizeAttr.setX(idx, (0.65 + (p % 3) * 0.2) * (0.3 + 0.7 * tailScale))
         }
@@ -858,6 +1003,8 @@ export class Projectile {
     if (
       this.box.x < 0 ||
       this.box.x > tilemap.worldWidth ||
+      this.box.y < tilemap.worldBottom ||
+      this.box.y > tilemap.worldBottom + tilemap.worldHeight ||
       tilemap.isPointSolid(this.box.x, this.box.y)
     ) {
       return false

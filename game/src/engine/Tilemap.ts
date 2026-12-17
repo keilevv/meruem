@@ -97,6 +97,7 @@ export class TilemapWorld {
   public readonly tileSize: number
   public readonly worldWidth: number
   public readonly worldHeight: number
+  public readonly worldBottom: number
   public wallsMesh: THREE.InstancedMesh | null = null
   public foregroundMesh: THREE.InstancedMesh | null = null
 
@@ -130,7 +131,8 @@ export class TilemapWorld {
     this.height = height
     this.tileSize = tileSize
     this.worldWidth = this.width * this.tileSize
-    this.worldHeight = WORLD_VISIBLE_HEIGHT
+    this.worldHeight = this.height * this.tileSize
+    this.worldBottom = WORLD_VISIBLE_HEIGHT - this.worldHeight
     this.assets = assets
     this.wallsData = wallsData
     this.fgData = fgData

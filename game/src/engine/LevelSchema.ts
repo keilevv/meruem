@@ -5,6 +5,7 @@ export type BehaviorPreset =
   | 'PeriodicHopper'
   | 'SineHover'
   | 'GuardAggro'
+  | 'ErraticHover'
   | 'PowerUpPickup'
   | 'CustomScript'
 
@@ -12,6 +13,8 @@ export interface AnimStateDef {
   sheetKey: string
   fps: number
   loop: boolean
+  startFrame?: number
+  frameCount?: number
 }
 
 export interface AnimTransitionDef {
@@ -45,6 +48,8 @@ export interface EntityPropsDef {
   rotation?: number // degrees
   scaleX?: number
   scaleY?: number
+  eyeCount?: number
+  eyeSize?: number
   flipX?: boolean
   flipY?: boolean
 }
@@ -52,7 +57,7 @@ export interface EntityPropsDef {
 export interface EntityDef {
   id: string
   name: string
-  prefab: 'Crab' | 'Jumper' | 'Octopus' | 'PowerUp' | 'Custom'
+  prefab: 'Crab' | 'Jumper' | 'Octopus' | 'Ophanim' | 'PowerUp' | 'Custom'
   x: number // tiled pixel X
   y: number // tiled pixel Y (from top)
   z: number
@@ -73,6 +78,14 @@ export interface PropDef {
   scaleY?: number
   flipX?: boolean
   flipY?: boolean
+  animator: AnimatorDef
+}
+
+export interface ImportedAssetDef {
+  key: string
+  label: string
+  dataUrl: string
+  frames: number
 }
 
 export interface LayerMeta {
@@ -103,6 +116,8 @@ export interface LevelDocument {
     x: number // tiled pixel X
     y: number // tiled pixel Y
   }
+  playerAnimator: AnimatorDef
+  importedAssets: ImportedAssetDef[]
   layers: LayerMeta[]
   tileLayers: {
     walls: number[]
@@ -130,6 +145,48 @@ export const DEFAULT_SOLID_GIDS = [
 export const DEFAULT_ONE_WAY_GIDS = [
   36, 37, 38, 39, 41, 42, 43, 187, 188,
 ]
+
+export function createDefaultPlayerAnimator(): AnimatorDef {
+  return {
+    initial: 'idle',
+    states: {
+      idle: { sheetKey: 'playerIdle', fps: 6, loop: true },
+      run: { sheetKey: 'playerRun', fps: 12, loop: true },
+      'run-shot': { sheetKey: 'playerRunShoot', fps: 12, loop: true },
+      duck: { sheetKey: 'playerDuck', fps: 10, loop: true },
+      jump: { sheetKey: 'playerJump', fps: 10, loop: true },
+      fall: { sheetKey: 'playerJump', fps: 10, loop: true, startFrame: 2, frameCount: 4 },
+      'shooting-hold': {
+        sheetKey: 'playerStand',
+        fps: 1,
+        loop: false,
+        startFrame: 0,
+        frameCount: 1,
+      },
+      shooting: { sheetKey: 'playerStand', fps: 15, loop: true },
+      hurt: { sheetKey: 'playerHurt', fps: 6, loop: false },
+    },
+    transitions: [
+      { from: '*', to: 'hurt', when: 'hurt == true' },
+      { from: '*', to: 'jump', when: 'onFloor == false && vy >= 0' },
+      { from: '*', to: 'fall', when: 'onFloor == false && vy < 0' },
+      { from: '*', to: 'run-shot', when: 'onFloor == true && abs(vx) > 0.1 && isShooting == true' },
+      { from: '*', to: 'run', when: 'onFloor == true && abs(vx) > 0.1 && isShooting == false' },
+      { from: '*', to: 'duck', when: 'onFloor == true && isDucking == true' },
+      { from: '*', to: 'shooting', when: 'onFloor == true && isShooting == true && chargeReady == true' },
+      { from: '*', to: 'shooting-hold', when: 'onFloor == true && isShooting == true && chargeReady == false' },
+      { from: '*', to: 'idle', when: 'onFloor == true && abs(vx) <= 0.1 && isDucking == false && isShooting == false' },
+    ],
+  }
+}
+
+export function createDefaultPropAnimator(propKey: string): AnimatorDef {
+  return {
+    initial: 'default',
+    states: { default: { sheetKey: propKey, fps: 1, loop: true } },
+    transitions: [],
+  }
+}
 
 export function createEntityFromPrefab(
   prefab: EntityDef['prefab'],
@@ -244,6 +301,62 @@ export function createEntityFromPrefab(
           customScript: '',
         },
       }
+    case 'Ophanim':
+      return {
+        id,
+        name: `Ophanim (${id.slice(-4)})`,
+        prefab: 'Ophanim',
+        x,
+        y,
+        z: 1.7,
+        props: {
+          health: 12,
+          speed: 54,
+          gravity: 0,
+          hw: 18,
+          hh: 24,
+          visualOffsetY: 0,
+          width: 48,
+          height: 56,
+          facing: 1,
+          eyeCount: 4,
+          eyeSize: 1,
+        },
+        animator: {
+          initial: 'hover',
+          states: {
+            hover: { sheetKey: 'octopus', fps: 1, loop: true },
+          },
+          transitions: [],
+        },
+        behavior: {
+          preset: 'ErraticHover',
+          params: {
+            speed: 72,
+            changeInterval: 0.8,
+            wanderRadius: 72,
+            rageHealthRatio: 0.5,
+            rageSpeed: 170,
+            rageOscillation: 8,
+            aggroRange: 420,
+            chaseSpeed: 120,
+            chaseAcceleration: 5.5,
+            chaseOffset: 22,
+            chaseHeight: 28,
+            ramRange: 300,
+            ramWindup: 0.38,
+            ramSpeed: 310,
+            ramJumpVelocity: 190,
+            ramGravity: 400,
+            ramDuration: 1.1,
+            ramRecovery: 0.42,
+            ramCooldown: 1.65,
+            knockbackGravity: 260,
+            knockbackDrag: 2.2,
+          },
+          customScript: '',
+        },
+      }
     case 'PowerUp':
       return {
         id,
@@ -330,7 +443,7 @@ export function createDefaultLevelFromTiled(tiled: TiledMapJson): LevelDocument 
   return {
     version: 1,
     meta: {
-      name: 'Meruem Cavern — Level 1',
+      name: 'Meruem Cavern — Scene 1',
       tileSize: tiled.tilewidth || 16,
       width: tiled.width,
       height: tiled.height,
@@ -341,6 +454,8 @@ export function createDefaultLevelFromTiled(tiled: TiledMapJson): LevelDocument 
       ambientTint: '#08030f',
     },
     playerSpawn: { x: 4 * 16, y: 7 * 16 },
+    playerAnimator: createDefaultPlayerAnimator(),
+    importedAssets: [],
     layers: [
       { id: 'background', name: 'Background Sky', type: 'parallax', visible: true, locked: false, z: -10, parallaxX: 0.15, opacity: 1 },
       { id: 'middleground', name: 'Middleground Forest', type: 'parallax', visible: true, locked: false, z: -5, parallaxX: 0.5, opacity: 1 },
@@ -359,15 +474,15 @@ export function createDefaultLevelFromTiled(tiled: TiledMapJson): LevelDocument 
     diagLeftGids: [],
     diagRightGids: [],
     props: [
-      { id: 'prop_gate', name: 'Gate 01', propKey: 'gate-1', x: 0, y: 72, z: 0.6 },
-      { id: 'prop_plant1', name: 'Plant Big (Start)', propKey: 'plant-big', x: 64, y: 72, z: 0.5 },
-      { id: 'prop_plant2', name: 'Plant Small (Mid)', propKey: 'plant-small', x: 520, y: 68, z: 0.5 },
-      { id: 'prop_plant3', name: 'Plant Small (Low)', propKey: 'plant-small', x: 300, y: 294, z: 0.5 },
-      { id: 'prop_plant4', name: 'Plant Big (Low)', propKey: 'plant-big', x: 208, y: 278, z: 0.5 },
-      { id: 'prop_stone1', name: 'Stone (Low)', propKey: 'stone', x: 336, y: 292, z: 0.5 },
-      { id: 'prop_stone2', name: 'Stone (Left)', propKey: 'stone', x: 128, y: 292, z: 0.5 },
-      { id: 'prop_head', name: 'Stone Head', propKey: 'stone-head', x: 864, y: 128, z: 0.5 },
-      { id: 'prop_stalactite', name: 'Stalactite', propKey: 'stalactite', x: 352, y: 224, z: 0.5 },
+      { id: 'prop_gate', name: 'Gate 01', propKey: 'gate-01', x: 0, y: 72, z: 0.6, animator: createDefaultPropAnimator('gate-01') },
+      { id: 'prop_plant1', name: 'Plant Big (Start)', propKey: 'plant-big', x: 64, y: 72, z: 0.5, animator: createDefaultPropAnimator('plant-big') },
+      { id: 'prop_plant2', name: 'Plant Small (Mid)', propKey: 'plant-small', x: 520, y: 68, z: 0.5, animator: createDefaultPropAnimator('plant-small') },
+      { id: 'prop_plant3', name: 'Plant Small (Low)', propKey: 'plant-small', x: 300, y: 294, z: 0.5, animator: createDefaultPropAnimator('plant-small') },
+      { id: 'prop_plant4', name: 'Plant Big (Low)', propKey: 'plant-big', x: 208, y: 278, z: 0.5, animator: createDefaultPropAnimator('plant-big') },
+      { id: 'prop_stone1', name: 'Stone (Low)', propKey: 'stone', x: 336, y: 292, z: 0.5, animator: createDefaultPropAnimator('stone') },
+      { id: 'prop_stone2', name: 'Stone (Left)', propKey: 'stone', x: 128, y: 292, z: 0.5, animator: createDefaultPropAnimator('stone') },
+      { id: 'prop_head', name: 'Stone Head', propKey: 'stone-head', x: 864, y: 128, z: 0.5, animator: createDefaultPropAnimator('stone-head') },
+      { id: 'prop_stalactite', name: 'Stalactite', propKey: 'stalactite', x: 352, y: 224, z: 0.5, animator: createDefaultPropAnimator('stalactite') },
     ],
     entities: [
       createEntityFromPrefab('Crab', 56 * 16, 6 * 16, '01'),
@@ -385,5 +500,16 @@ export function createDefaultLevelFromTiled(tiled: TiledMapJson): LevelDocument 
 }
 
 export function cloneLevelDocument(doc: LevelDocument): LevelDocument {
-  return JSON.parse(JSON.stringify(doc)) as LevelDocument
+  const clone = JSON.parse(JSON.stringify(doc)) as Partial<LevelDocument>
+  const normalized = clone as LevelDocument
+  if (normalized.meta?.name === 'Meruem Cavern — Level 1') {
+    normalized.meta.name = 'Meruem Cavern — Scene 1'
+  }
+  normalized.playerAnimator ??= createDefaultPlayerAnimator()
+  normalized.importedAssets ??= []
+  for (const prop of normalized.props ?? []) {
+    if (prop.propKey === 'gate-1') prop.propKey = 'gate-01'
+    prop.animator ??= createDefaultPropAnimator(prop.propKey)
+  }
+  return normalized
 }
